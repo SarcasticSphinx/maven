@@ -31,6 +31,7 @@ export type BoardItem = {
   links?: (string[] | { from: string; to: string; flow?: boolean; color?: string; label?: string; arrow?: boolean; arc?: boolean; dashed?: boolean })[]; // model3d
   on?: string | string[]; // focus3d: the part(s) to fly to ("all" or nothing = whole scene)
   spin?: boolean; // model3d: slow turntable
+  history?: unknown[]; // scene: every version of it the lesson sent, oldest first
 };
 
 export type Model3DObject = {
@@ -162,6 +163,8 @@ export const api = {
       "benchmark",
     ),
   readFile: (name: string) => invoke<string>("read_file", { name }),
+  /** Your own scene objects (~/Maven/objects/*.json), by name. */
+  listObjects: () => invoke<Record<string, string>>("list_objects"),
   writeFile: (name: string, body: string) => invoke("write_file", { name, body }),
   openPath: (which: string) => invoke("open_path", { which }),
   openUrl: (url: string) => invoke("open_url", { url }),

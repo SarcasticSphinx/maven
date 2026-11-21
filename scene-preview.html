@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>Maven scene preview</title><style>html { background: #7d8799 !important; }</style></head>
+  <body>
+    <div id="root"></div>
+    <script>window.__noAutoLesson = true; window.__noAutoTalk = true;</script>
+    <script type="module">
+      import "/src/dev/mock.ts";
+      import "/src/board/main.tsx";
+      const q = new URLSearchParams(location.search);
+      const lesson = JSON.parse(document.getElementById(q.get("l") ?? "lesson").textContent);
+      setTimeout(() => {
+        const emit = window.__mavenEmitEvent;
+        emit("board:open", { phase: "capturing", app: "Chrome", from: [40, 40] });
+        emit("board:open", { phase: "context", selection: "How a request travels", app: "Chrome" });
+        emit("lesson:start", { id: "S1", mode: "visualize", selection: "How a request travels", model: "Claude Haiku 5.5", title: "Request lifecycle" });
+        lesson.forEach((step, index) => setTimeout(() => emit("lesson:step", { id: "S1", index, step }), 200 + index * 120));
+        setTimeout(() => emit("lesson:done", { id: "S1", cost: 0.004, ttft_ms: 700, spend: 0.2, cap: 3 }), 1600);
+      }, 400);
+    </script>
+    <script type="application/json" id="lesson">[
+{"say": "Here's one page load, hop by hop. It starts with you, typing an address.", "tone": "curious", "board": [{"type": "scene", "id": "s1", "text": "How a request travels", "nodes": [{"id": "you", "obj": "laptop", "label": "you", "tag": "https://shop.example"}]}]},
+{"say": "First, your browser asks DNS where that name lives. The answer is cached for five minutes.", "tone": "calm", "board": [{"type": "scene", "id": "s1", "nodes": [{"id": "dns", "obj": "dns", "label": "DNS", "sub": "resolver", "tag": "→ 203.0.113.7"}], "links": [{"from": "you", "to": "dns", "label": "cached · 5 min", "dashed": true, "both": true}], "metrics": [["DNS lookup", "20 ms"], ["Total", "20 ms", "good"]]}, {"type": "focus3d", "target": "s1", "on": ["you", "dns"]}]},
+{"say": "Now it knows the address, so it sends the request to the web server.", "tone": "reveal", "board": [{"type": "scene", "id": "s1", "nodes": [{"id": "dns", "tag": ""}, {"id": "web", "obj": "server", "label": "Web Server", "meter": 30, "state": "ok"}], "links": [{"from": "you", "to": "web", "label": "GET /products", "flow": "request"}], "metrics": [["Connect", "60 ms"], ["Total", "80 ms"]]}, {"type": "focus3d", "target": "s1", "on": "all"}]},
+{"say": "The server asks its database for the products, and the answer flows back.", "tone": "quick", "board": [{"type": "scene", "id": "s1", "nodes": [{"id": "db", "obj": "database", "label": "database"}], "links": [{"from": "web", "to": "db", "label": "SELECT … FROM products", "flow": "both"}], "metrics": [["Request + server", "55 ms"], ["Total", "135 ms"]]}]},
+{"say": "Add it up, and most of the time is spent waiting on the network, not computing.", "tone": "recap", "board": [{"type": "scene", "id": "s1", "card": {"title": "Where the time went", "rows": [["DNS lookup", "20 ms"], ["TCP + TLS", "60 ms"], ["request + server", "55 ms"], ["download", "20 ms"], ["total", "155 ms", "good"]]}, "metrics": [["Download", "20 ms"], ["Total", "155 ms", "good"]]}]}
+]</script>
+    <script type="application/json" id="csrf">[{"say": "Here's the whole stage. You on your laptop, your bank on the right, and someone who wants your money on the left.", "tone": "curious", "board": [{"type": "scene", "id": "s1", "text": "CSRF: one click, your money moves", "nodes": [{"id": "atk", "obj": "attacker", "label": "attacker"}, {"id": "you", "obj": "laptop", "label": "your browser"}, {"id": "bank", "obj": "bank", "label": "bank.com"}]}]}, {"say": "The attacker never touches the bank. They put up a page, and get you to open it.", "tone": "serious", "board": [{"type": "scene", "id": "s1", "nodes": [{"id": "evil", "obj": "evil", "label": "evil.com"}], "links": [{"from": "atk", "to": "evil", "label": "hosts", "color": "red"}, {"from": "evil", "to": "you", "label": "hidden form", "flow": "attack"}]}, {"type": "focus3d", "target": "s1", "on": ["atk", "evil", "you"]}]}, {"say": "That page makes your own browser send the bank a transfer, and your session cookie rides along by itself.", "tone": "reveal", "board": [{"type": "scene", "id": "s1", "nodes": [{"id": "ck", "obj": "cookie", "label": "session cookie", "on": "you"}], "links": [{"from": "you", "to": "bank", "label": "POST /transfer + cookie", "flow": "attack"}]}, {"type": "focus3d", "target": "s1", "on": ["you", "ck", "bank"]}]}, {"say": "This is all the attacker's page needs. Line two is their account.", "tone": "serious", "board": [{"type": "frame", "id": "f1", "text": "The forged form", "color": "red"}, {"type": "code", "id": "c1", "in": "f1", "lang": "html", "text": "<form action=\"https://bank.com/transfer\" method=\"POST\">\n  <input name=\"to\" value=\"ATTACKER-ACC\">\n  <input name=\"amount\" value=\"1000\">\n<\/form>\n<script>document.forms[0].submit()<\/script>", "highlight": [2, 5], "label": "submits itself on load"}]}, {"say": "The fix is a secret token in the bank's real form. The attacker's page can't read it, so the forged request arrives without one and is refused.", "tone": "calm", "board": [{"type": "scene", "id": "s1", "nodes": [{"id": "tok", "obj": "shield", "label": "CSRF token check", "on": "bank"}, {"id": "bank", "state": "ok"}], "links": [{"from": "you", "to": "bank", "label": "no token → 403", "flow": "fail"}]}, {"type": "focus3d", "target": "s1", "on": ["bank", "tok"]}]}, {"say": "So the whole attack hangs on one thing: the bank trusting a cookie alone.", "tone": "recap", "board": [{"type": "focus3d", "target": "s1", "on": "all"}]}]</script>
+  </body>
+</html>

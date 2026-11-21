@@ -1,0 +1,114 @@
+/* Cozy isometric scenes: warm cream floor, chunky ink outlines, mono labels. */
+.iso {
+  --iso-bg: #f4eee5;
+  --iso-ink: #1f1d1b;
+  --iso-muted: #8c8478;
+  --iso-paper: #fdfaf4;
+  --iso-grid: #e6dccd;
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  background: radial-gradient(120% 90% at 50% 60%, #f6f1e8 0%, var(--iso-bg) 70%);
+  border: 1px solid rgba(31, 29, 27, 0.1);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset;
+  color: var(--iso-ink);
+  font-family: "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  cursor: grab;
+  isolation: isolate;
+}
+.iso.turning { cursor: grabbing; }
+.iso-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
+.iso-grid { stroke: var(--iso-grid); stroke-width: 1; }
+.iso-zone { fill: none; stroke-width: 1.6; stroke-dasharray: 6 5; stroke-linejoin: round; }
+.iso-zone-t { font-family: inherit; font-size: 10px; font-weight: 600; letter-spacing: 2.5px; }
+.iso-zone-k { fill: #f4eee5; fill-opacity: 0.88; stroke: none; }
+.iso-wire { stroke-linecap: round; stroke-linejoin: round; }
+.iso-leaders { stroke: #6f685f; stroke-width: 1.3; stroke-dasharray: 3 3; stroke-linecap: round; }
+.iso-leader-dots { fill: #6f685f; }
+
+.iso-labels, .iso-hud { text-decoration: none; letter-spacing: normal; }
+.iso-labels { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-origin: 0 0; pointer-events: none; }
+.iso-face {
+  position: absolute; left: 0; top: 0;
+  display: flex; flex-direction: column; align-items: center;
+  text-align: center; white-space: nowrap; line-height: 1.12;
+  color: var(--iso-ink);
+}
+.iso-face b { font-weight: 700; letter-spacing: -0.01em; }
+.iso-face .iso-sub { font-weight: 450; margin-top: 1px; opacity: 0.86; }
+.iso-face .iso-ic { display: block; line-height: 0; margin-bottom: 3px; }
+.iso-face .iso-ic svg { display: block; }
+
+.iso-pill {
+  position: absolute; left: 0; top: 0; height: 22px; box-sizing: border-box;
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 0 9px; border: 1.8px solid var(--iso-ink); border-radius: 999px;
+  background: var(--iso-paper); color: var(--iso-ink);
+  font-size: 12px; line-height: 1; white-space: nowrap;
+  box-shadow: 0 1.6px 0 var(--iso-ink);
+  transition: opacity 0.35s ease;
+}
+@keyframes iso-in { from { opacity: 0; } }
+.iso-pill svg { flex: none; display: block; }
+.iso-pill span { overflow: hidden; text-overflow: ellipsis; }
+.iso-pill.iso-tag { background: #fbe4a6; font-weight: 600; }
+.iso-pill.iso-link { background: var(--iso-paper); }
+.iso-pill.iso-good { background: #e2f1d9; }
+.iso-pill.iso-bad { background: #fadcd6; color: #9b2a1f; }
+.iso-pill.iso-dim { opacity: 0.3 !important; }
+.iso-pill.iso-meter { gap: 6px; padding: 0 8px; }
+.iso-pill.iso-meter svg { color: #6c655c; }
+.iso-pill .iso-bar { position: relative; width: 42px; height: 7px; border-radius: 4px; background: #e9e1d4; overflow: hidden; flex: none; }
+.iso-pill .iso-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; transition: width 0.6s cubic-bezier(.2,.8,.2,1), background 0.4s; }
+
+.iso-hud { position: absolute; inset: 0; pointer-events: none; }
+.iso-caption {
+  position: absolute; left: 16px; top: 12px; right: 90px;
+  font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--iso-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.iso-metrics { position: absolute; left: 14px; right: 14px; display: flex; gap: 6px; flex-wrap: nowrap; overflow: hidden; }
+.iso-chip {
+  display: flex; flex-direction: column; gap: 3px; padding: 5px 9px 6px; min-width: 64px;
+  border: 1px solid rgba(31, 29, 27, 0.14); border-left: 3px solid rgba(31, 29, 27, 0.14); border-radius: 8px;
+  background: rgba(253, 250, 244, 0.92);
+}
+.iso-chip .iso-k { font-size: 8.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--iso-muted); white-space: nowrap; }
+.iso-chip .iso-v { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.iso-chip.iso-good { border-left-color: #7cc26a; }
+.iso-chip.iso-bad { border-left-color: #e0645a; }
+.iso-chip.iso-bad .iso-v { color: #b23a2e; }
+.iso-chip.iso-warn { border-left-color: #efb25a; }
+.iso-chip.iso-changed { animation: iso-flash 0.9s ease; }
+@keyframes iso-flash { 0% { background: #fbe4a6; } 100% { background: rgba(253, 250, 244, 0.92); } }
+
+.iso-info {
+  position: absolute; right: 14px; width: 222px; padding: 8px 10px 9px;
+  border: 2px solid var(--iso-ink); border-radius: 10px; background: var(--iso-paper);
+  box-shadow: 0 2px 0 var(--iso-ink); font-size: 10.5px;
+}
+.iso-info .iso-t { display: flex; align-items: center; gap: 5px; font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: #5c564e; margin-bottom: 5px; }
+.iso-info .iso-r { display: flex; justify-content: space-between; gap: 8px; padding: 2px 5px; border-radius: 3px; }
+.iso-info .iso-r span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iso-info .iso-r span:last-child { white-space: nowrap; font-weight: 600; }
+.iso-info .iso-r.iso-good { background: #dcefd2; }
+.iso-info .iso-r.iso-bad { background: #f8d6d0; color: #9b2a1f; }
+
+.iso-legend { position: absolute; left: 14px; bottom: 11px; display: flex; gap: 12px; font-size: 10px; color: var(--iso-muted); }
+.iso-legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.iso-legend i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid rgba(31, 29, 27, 0.75); box-sizing: border-box; display: inline-block; }
+.iso-legend i.iso-sq { border-radius: 2px; }
+
+.iso-tools { position: absolute; right: 10px; bottom: 9px; display: flex; gap: 6px; pointer-events: auto; }
+.iso-btn {
+  width: 28px; height: 26px; display: grid; place-items: center; padding: 0;
+  border: 1.8px solid var(--iso-ink); border-radius: 8px; background: var(--iso-paper); color: var(--iso-ink);
+  box-shadow: 0 1.6px 0 var(--iso-ink); cursor: pointer;
+}
+.iso-btn:hover { background: #fff; }
+.iso-btn:active { transform: translateY(1px); box-shadow: 0 0.6px 0 var(--iso-ink); }

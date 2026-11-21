@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Maven isometric scenes</title>
+    <style>
+      html, body { margin: 0; background: #ffffff; font: 13px -apple-system, system-ui, sans-serif; color: #1f1e1d; }
+      #app { padding: 16px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
+      #app.grid { flex-direction: row; flex-wrap: wrap; gap: 10px; }
+      .bar { display: flex; gap: 6px; flex-wrap: wrap; }
+      .bar button { font: inherit; padding: 4px 10px; border-radius: 8px; border: 1px solid #ccc; background: #fafafa; cursor: pointer; }
+      .info { font: 11px ui-monospace, Menlo, monospace; white-space: pre-wrap; color: #555; max-width: 900px; margin: 0; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/dev/iso-preview.ts"></script>
+  </body>
+</html>

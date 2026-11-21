@@ -119,7 +119,7 @@ export function Sheet() {
         onAsk={(it) =>
           void emitTo("board", "board:ask", {
             label: it.type === "code" ? `this code: ${(it.text ?? "").split("\n")[0].slice(0, 60)}` : (it.text ?? it.icon ?? it.type).slice(0, 80),
-            where: it.type === "model3d" ? "the 3D scene" : `the "${title}" board`,
+            where: it.type === "model3d" || it.type === "scene" ? "the 3D scene" : `the "${title}" board`,
           }).catch(() => {})
         }
       />

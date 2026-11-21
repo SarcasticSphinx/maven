@@ -1,0 +1,13 @@
+{
+  "aliases": ["espresso machine", "coffee maker", "barista"],
+  "main": "red",
+  "icon": "coffee",
+  "parts": [
+    { "k": "box", "at": [0, -0.15, 0], "s": [1.1, 0.8, 1.25], "c": "$main", "round": 0.12, "bevel": 0.05,
+      "decals": [
+        { "face": "y+", "rect": [0.18, 0.12, 0.64, 0.22], "c": "charcoal", "round": 0.3 },
+        { "face": "y+", "rect": [0.42, 0.42, 0.16, 0.12], "c": "steel" }
+      ] },
+    { "k": "cyl", "at": [0.05, 0.45, 0], "r": 0.2, "h": 0.3, "c": "white", "top": "brown" }
+  ]
+}

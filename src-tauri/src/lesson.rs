@@ -306,8 +306,14 @@ fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
 pub fn system_parts() -> Vec<llm::Part> {
     let me = store::read("me.md");
     let me = if me.trim().is_empty() { store::sample_profile().to_string() } else { me };
+    // Your own scene objects are named after the core prompt (the list only changes when you add one, so caching holds).
+    let mut core = store::read("prompts/core.txt");
+    let own: Vec<String> = store::objects().keys().map(|k| k.to_lowercase()).collect();
+    if !own.is_empty() {
+        core.push_str(&format!("\nYOUR OWN SCENE OBJECTS (use these names in \"obj\" too): {}\n", own.join(", ")));
+    }
     vec![
-        part(store::read("prompts/core.txt"), false),
+        part(core, false),
         part(format!("LEARNER PROFILE (me.md)\n{me}"), false),
         part(format!("EXAMPLES OF LESSONS THIS LEARNER LOVED (match tone and length)\n{}", store::read("examples.md")), true),
     ]

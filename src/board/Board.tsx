@@ -22,6 +22,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, applyTheme, hotkeyLabel, on, type BoardItem, type Settings, type Step } from "../lib/api";
 import { Mark } from "../lib/Mark";
 import { Canvas, type CanvasHandle } from "./Canvas";
+import { loadCustom } from "./iso/custom";
+
+/** Your own scene objects from ~/Maven/objects: read at start and again before each lesson. */
+const loadObjects = () =>
+  void api
+    .listObjects()
+    .then((files) => loadCustom(files && typeof files === "object" ? files : {}))
+    .catch(() => {});
 import { Interview } from "./Interview";
 import { useDictation } from "../lib/dictation";
 import { Player } from "./player";
@@ -172,6 +180,7 @@ export function Board() {
 
   // ------------------------------------------------ events from the Rust core
 
+  useEffect(loadObjects, []);
   useEffect(() => {
     void api.getSettings().then(applySettings);
     const subs = [
@@ -225,6 +234,7 @@ export function Board() {
       }),
       on<{ id: string; mode: string; selection: string; model: string; note?: string; source?: string; title?: string }>("lesson:start", (p) => {
         lessonId.current = p.id;
+        loadObjects();
         latest.current.stopDictation();
         latest.current.stopBarge();
         void api
@@ -878,7 +888,7 @@ export function Board() {
         <Canvas
           ref={canvas}
           onGrow={(w, h) => void api.growBoard(w, h).catch(() => {})}
-          onAsk={(it) => latest.current.askAbout(it.type === "code" ? `this code: ${(it.text ?? "").split("\n")[0].slice(0, 60)}` : (it.text ?? it.icon ?? it.type).slice(0, 80), it.type === "model3d" ? "the 3D scene" : "the board")}
+          onAsk={(it) => latest.current.askAbout(it.type === "code" ? `this code: ${(it.text ?? "").split("\n")[0].slice(0, 60)}` : (it.text ?? it.icon ?? it.type).slice(0, 80), it.type === "model3d" || it.type === "scene" ? "the 3D scene" : "the board")}
         />
         <AnimatePresence>
           {listen && (

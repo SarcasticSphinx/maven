@@ -74,6 +74,7 @@ First launch opens **Settings → Setup**:
 * **Notch island:** a transparent window over the camera notch (above the menu bar, click-through while closed). A light cursor poll opens it when the pointer touches the notch; it springs open Dynamic Island style with segments for the live lesson, voice, speed, quick model, budget and toggles. While a lesson plays, the closed island shows a live indicator beside the notch (`src/island`, `src-tauri/src/island.rs`).
 * **Lasso:** the Swift helper watches for Control + Option on its own (global key monitors, needs Accessibility). The overlay on that display takes the mouse, shows the dot and fading trail, and sends the outline; the helper captures that region with ScreenCaptureKit (Maven's own windows excluded), reads it with Vision, and the image goes to the model alongside the text. Needs Screen Recording.
 * **Live drawing:** one pen timeline (`src/board/pen.ts`, its own frame loop so it works the same in Safari's engine) draws everything in order, with a pen tip riding on the stroke: outlines traced, hatching sketched, labels hand-written glyph by glyph from Excalifont outlines, arrows shaft then head. It speeds up if it falls behind the voice. Shapes are cached templates (`src/board/shapes.ts`): rect, ellipse, diamond, triangle, hexagon, parallelogram, cylinder, cloud, document, person, note; plus groups, highlights, ticks and crosses.
+* **Cozy 3D scenes** (`src/board/iso/`): the board's main way to explain things. A lesson sends a `scene` item that only *names* objects and how they link (`{"id":"db","obj":"database","label":"orders"}`); no coordinates, no geometry. An SVG isometric engine lays it out from the links, routes links along the floor grid, places every label clear of everything (checked from all four corners), and draws ~150 built-in objects (`library.ts`) in one warm, outlined style, with packets flowing along links, meters, metric chips and an info card. The learner can drag to turn it (it settles on the nearest corner) and click any part to ask about it. `focus3d` moves the camera in on parts. Your own objects go in `~/Maven/objects/*.json` (see the README there); they're read at start and before each lesson, validated, and their names are added to the prompt.
 * **Board size:** the drawing stays at 100%; when it outgrows the board, the window grows (native animated resize), up to the screen.
 * **Board:** an Excalidraw-style whiteboard (white, dot grid, Excalifont, rough.js shapes in Open Color pastels). Nodes are placed in 2D like a diagram: an arrow's target goes right of / below its source, siblings stack, fan-ins sit under their sources, loose items flow in rows; placed nodes never move. Drag or scroll to pan, pinch to zoom, the % button fits. The view follows new drawing until you move it.
 * **Voice:** each step is split into sentences and synthesized in order by a warm Kokoro process (`~/Maven/voice/maven_tts.py`); the Swift helper plays the WAVs and emits the same start/end events as the system voice, so drawing stays in sync with speech.
@@ -106,6 +107,11 @@ pnpm install
 pnpm tauri dev                  # run with hot reload
 pnpm dev  # then open http://localhost:1420/desk.html (board + notch island on a fake desktop), preview.html or settings-preview.html
 pnpm tauri build --bundles app  # → src-tauri/target/release/bundle/macos/MAVEN.app
+pnpm app                        # the same, signed with the local "Maven Local Signing" identity
+
+# 3D scenes
+pnpm dev  # then /iso-preview.html (?mode=demo&s=request, ?mode=catalog&yaw=90, ?mode=domtest&n=300) and /scene-preview.html (a whole lesson on the board)
+./node_modules/.bin/esbuild src/dev/iso.test.ts --bundle --platform=node --format=esm --outfile=/tmp/iso-test.mjs && node /tmp/iso-test.mjs 2000
 cd src-tauri && cargo test --lib
 ```
 

@@ -1338,6 +1338,12 @@ async fn benchmark(state: tauri::State<'_, AppState>) -> Result<Vec<Value>, Stri
     Ok(out)
 }
 
+/// Your own scene objects (~/Maven/objects/*.json) for the board to add to its library.
+#[tauri::command]
+fn list_objects() -> std::collections::BTreeMap<String, String> {
+    store::objects()
+}
+
 #[tauri::command]
 fn read_file(name: String) -> Result<String, String> {
     if !["me.md", "examples.md", "knowledge.jsonl"].contains(&name.as_str()) {
@@ -1559,7 +1565,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_lesson, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheets, set_wires, hide_main_board, native_call, annotate,
             clear_annotations, keep, get_settings, save_settings, get_models, key_status, set_key,
-            spend_status, usage_rows, benchmark, read_file, write_file, open_path, open_url,
+            spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url,
             open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,
             learning_check, propose_line, append_profile_line, start_interview, test_key,
             grow_board, island_panel, island_closed, island_collapse, island_info, lasso_done, lasso_cancel, lasso_log

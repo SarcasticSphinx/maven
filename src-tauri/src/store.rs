@@ -46,6 +46,17 @@ pub fn ensure() -> Result<()> {
         }
     }
     install_extension()?;
+    // Your own 3D objects for the board's scenes (the built-in library ships inside the app).
+    fs::create_dir_all(root().join("objects"))?;
+    for (name, body) in [
+        ("objects/README.md", include_str!("../defaults/objects/README.md")),
+        ("objects/_example.json", include_str!("../defaults/objects/_example.json")),
+    ] {
+        let p = path(name);
+        if !p.exists() {
+            fs::write(p, body)?;
+        }
+    }
     // The natural-voice server script; the voice itself is installed by scripts/install-voice.sh.
     fs::create_dir_all(root().join("voice"))?;
     let tts = root().join("voice/maven_tts.py");
@@ -87,6 +98,35 @@ fn install_extension() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Your own scene objects: ~/Maven/objects/*.json, keyed by file name (without
+/// .json). Files starting with "_" or "." are skipped, so the example stays out
+/// of lessons until you copy it to a real name. Size and count are capped.
+pub fn objects() -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok(rd) = fs::read_dir(root().join("objects")) else { return out };
+    let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    files.sort();
+    for p in files {
+        if out.len() >= 200 {
+            break;
+        }
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|x| x.to_str()) else { continue };
+        if stem.starts_with('_') || stem.starts_with('.') || stem.len() > 60 {
+            continue;
+        }
+        if fs::metadata(&p).map(|m| m.len() > 256 * 1024).unwrap_or(true) {
+            continue;
+        }
+        if let Ok(body) = fs::read_to_string(&p) {
+            out.insert(stem.to_string(), body);
+        }
+    }
+    out
 }
 
 pub fn read(name: &str) -> String {

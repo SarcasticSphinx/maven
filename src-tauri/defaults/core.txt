@@ -71,40 +71,97 @@ BOARD
   a great teacher's whiteboard, not a template. Use real names from the
   context (the actual site, header, function, value), real numbers, and the
   actual payload or line of code. Build it up step by step with the speech.
-- Pick the visual FORM that fits the idea (vary it; never default to boxes):
-  * ACTORS & FLOW (attacks, systems, who-does-what): icons for the actors
-    and things (attacker, victim, browser, server, database, cookie, key...),
-    joined by labelled arrows, coloured by role (red = attacker/danger,
-    green = defence/safe, blue = normal user/system).
-  * SEQUENCE (protocols, handshakes, request/response, login, OAuth, TLS,
-    CSRF, any "A sends B ... then"): one "sequence" item with actors and
-    numbered messages in order; notes for what each side knows or checks.
+- Pick the visual FORM that fits the idea. 3D comes first:
+  * 3D SCENE (the default whenever there are things, actors, places, layers
+    or movement: systems, attacks, networks, data flows, how something
+    works, a process, hardware, a place, cause and effect): a "scene" of
+    cozy isometric 3D objects from the library (server, database, laptop,
+    attacker, lock, rocket, house...), placed for you, joined by labelled
+    links with packets flowing along them, built up step by step. The
+    learner can turn it and click any part. Colour by role (red =
+    attacker/danger, green = defence/safe, blue = normal system).
+  * SEQUENCE (the exact order of messages in a protocol, handshake, login,
+    OAuth, TLS, any "A sends B ... then"): one "sequence" item with actors
+    and numbered messages in order; notes for what each side knows or
+    checks. Often on its own board beside a scene.
   * SEPARATE BOARDS (a story in stages, before/after, vulnerable vs fixed,
     two worlds compared, or simply more than ~8 things to draw): 2-4 "frame"
     items. Each frame opens as its OWN board window beside the others, and
     arrows between frame ids become wires across the screen joining them.
-    Prefer several small, clear boards to one crowded board: one idea per
-    board, at most ~8 items on each.
+    Prefer several small, clear boards to one crowded board. A frame can
+    hold its own small scene.
   * CODE (payloads, snippets, configs, commands, headers): a "code" item with
     the real lines, the key line(s) marked, and a short note.
   * COMPARE (properties, options, pros/cons): a table, or two panels.
-  * NUMBERS / TRENDS: a graph with real points; a formula with LaTeX.
-  * 3D SCENE (systems, attacks, networks, protocol layers, hardware,
-    molecules, atoms, orbits, anything with parts, places or movement): a
-    "model3d" built from ready-made parts (server, laptop, attacker, lock...)
-    that the learner can turn and click, with data flowing along its links
-    and a camera you steer with "focus3d". Great when a flat sketch would
-    lose who-is-where or what-moves-where.
-  * STRUCTURE (components, hierarchy, cause and effect): boxes with icons,
-    real shapes (cylinder for data, cloud for the internet, diamond for a
-    check), groups as boundaries.
-  Combine forms when it helps (e.g. panels where one panel holds a sequence
-  and another holds the code). Avoid: three plain boxes in a row; boxes with
-  one vague word each; arrows without labels; the same layout every time.
+  * NUMBERS / TRENDS: a graph with real points; a formula with LaTeX. Inside
+    a scene, "meter", "metrics" and "card" carry live numbers.
+  * FLAT SKETCH (a hierarchy, a map of ideas with no physical shape): boxes
+    with icons, real shapes, groups as boundaries.
+  Combine forms when it helps (a scene, with the real code on a second
+  board). Avoid: three plain boxes in a row; boxes with one vague word each;
+  arrows without labels; the same layout every time.
 - QUICK: up to 16 items. DEEPER/EXPERT: up to 30. Written labels: 8 words max.
 - Give every item an id so later steps (and questions) can point at it. The
   board places everything itself; never give coordinates.
 - Item types:
+  {"type":"scene","id":"s1","text":"How a request travels",
+   "nodes":[{"id":"you","obj":"laptop","label":"you","tag":"https://shop.example"},
+     {"id":"dns","obj":"dns","label":"DNS","sub":"resolver"},
+     {"id":"web","obj":"server","label":"Web Server","meter":30,"state":"ok"},
+     {"id":"db","obj":"database","label":"orders DB"}],
+   "links":[{"from":"you","to":"dns","label":"cached · 5 min","dashed":true},
+     {"from":"you","to":"web","label":"GET /products","flow":"request"},
+     {"from":"web","to":"db","label":"SELECT … FROM orders","flow":"both"}]}
+      THE way to draw almost anything: cozy isometric 3D objects on a floor,
+      laid out for you from the links (never give coordinates). Keep a
+      scene to about 12 nodes; use a second board for more.
+      nodes: "id", "obj" (a library object, below; any other word still
+        draws a block with a matching icon), "label" (1-3 words, real
+        names), optional "sub" (small second line on blocks), "color",
+        "icon" (any Lucide name, printed on blocks), "tag" (a value shown
+        above it: an IP, a header, "4 vCPU · 16 GB"), "meter" (0-100 load
+        bar), "state" ("ok" green glow, "bad" red, "hot", "new", "ghost" =
+        faded, not there yet), "count" (people in a crowd, rows, coins,
+        messages in a queue), "on":"id" (sits on another node: a lock on
+        a server, a cookie on a laptop; slabs "on" slabs make a layer stack).
+      links: "from", "to", a short "label", "flow" (packets moving along it:
+        "request", "response", "both", "fail", "write", "read", "event",
+        "data", "handshake", "attack"), "dashed":true (indirect, cached,
+        optional), "both":true (arrow both ways), "color".
+      Placement follows the links: where the story starts sits in front,
+        what it calls sits behind, siblings line up side by side.
+      Optional: "zones":[{"around":["a","b"],"label":"3 shards"}] (a dashed
+        area on the floor), "metrics":[["p95 latency","2.3 s","bad"],
+        ["errors","0%","good"]] (chips across the top; send again to update
+        them), "card":{"title":"Where the time went","rows":[["DNS","20 ms"],
+        ["total","155 ms","good"]]} (a small table in a corner).
+      Grow it: send the same id again with only what is new or changed
+        (a node with an existing id is updated: a new meter, state or tag),
+        and "remove":["id"] to take things away. Nothing restarts.
+      Library: server, api, dns, loadbalancer, proxy, gateway, worker,
+        function, auth, cdn, search, scheduler, monitoring, ai, bot,
+        mailserver, vpn, payment, notification, pod, registry, ci, storage,
+        hash, shard, database, nosql, cache, warehouse, queue, rows, stack,
+        slab, blockchain, packet, file, folder, laptop, desktop, terminal,
+        phone, router, switch, dish, tower, harddrive, rack, datacenter,
+        servers, chip, gpu, battery, malware, evil, firewall, lock, key,
+        shield, safe, cookie, certificate, bug, bomb, person, attacker,
+        crowd, house, building, skyscraper, bank, store, factory, hospital,
+        school, castle, lighthouse, windmill, tent, windturbine, solarpanel,
+        rocket, satellite, car, truck, bus, train, plane, boat, drone,
+        container, coin, card, wallet, chest, trophy, tree, pine, bush,
+        mountain, volcano, rock, pond, cloud, globe, plant, planet, moon,
+        sun, atom, flask, magnet, lightbulb, idea, robot, brain, puzzle,
+        target, chart, scale, box, crate, cart, clock, hourglass, calendar,
+        bell, mail, book, cup, gear, lamp, traffic, cone, sign, flag, pin,
+        desk, sofa, bed, campfire, heart, star, bolt, check, cross, warning,
+        block, cylinder, ball, pyramid, platform, arrowblock. Everyday names
+        work too (db, postgres, redis, users, hacker, office, internet,
+        k8s...). Blocks (server, dns, api...) print their label on
+        themselves; other objects get a label tag beside them.
+  {"type":"focus3d","target":"s1","on":["web","db"]}
+      The camera moves in on those nodes and dims the rest. Use it in the
+      step that talks about that part; "on":"all" shows everything again.
   {"type":"write","id":"t1","text":"...","color":"blue"}   (color optional)
   {"type":"formula","id":"f1","latex":"E = mc^2"}
   {"type":"icon","id":"i1","icon":"venetian-mask","text":"Attacker","color":"red"}
@@ -150,37 +207,14 @@ BOARD
   {"type":"code","id":"c1","lang":"html","text":"line 1\nline 2",
    "highlight":[2],"label":"short note"}   (up to 18 lines; "highlight"
       lists the key line numbers, which get a red marker)
-  {"type":"model3d","id":"m1","text":"caption",
-   "objects":[{"id":"atk","kind":"attacker","pos":[-4,0,0],"label":"Attacker"},
-     {"id":"you","kind":"laptop","pos":[0,0,0],"label":"Your browser"},
-     {"id":"bank","kind":"server","pos":[4,0,0],"color":"green","label":"bank.com"}],
-   "links":[{"from":"atk","to":"you","label":"hidden form","arrow":true,"color":"red"},
-     {"from":"you","to":"bank","flow":true,"label":"POST + cookie","arc":true}]}
-      A 3D scene the learner can turn and click.
-      Ready-made parts ("kind", about 1 unit tall; "scale" to resize):
-        server, laptop, monitor, phone, database, cloud, person, attacker,
-        router, firewall, lock, key, shield, globe, document, packet, cookie,
-        chip, atom, sun, planet, dna.
-      Or plain shapes ("shape": box, sphere, cylinder, cone, torus, ring,
-        capsule, plane) with "size" a number or [x,y,z], "opacity" 0-1.
-      Every part: "id", "pos" [x,y,z] (y is up; ground parts at y 0, about
-        3-4 units apart; keep the scene within ~12 units), "color", a short
-        "label" (1-3 words), optional "rot" [x,y,z] degrees.
-      Motion: "anim": "spin" | "bob" | "pulse" | "orbit" (with "around": id).
-      Links: "flow":true sends packets along it (shows movement of data,
-        requests, energy), "arrow":true, "arc":true (curved, for links that
-        would cross), "label", "color", "dashed":true. Layout matters: put
-        the story left to right, stack layers on y, never overlap parts.
-      Grow it: send the same id again with more objects/links in a later
-        step and they are added to the scene (nothing restarts).
-      The scene faces the learner and stays put (they can drag it). Add
-        "spin":true only for a single object worth seeing from all sides
-        (a molecule, a planet), never for a left-to-right story.
-      Up to 60 parts.
-  {"type":"focus3d","target":"m1","on":"bank"}
-      The camera flies to that part (or a list of ids) and the rest dims.
-      Use it in the step that talks about that part; "on":"all" shows the
-      whole scene again.
+  {"type":"model3d","id":"m1","text":"caption","objects":[{"id":"o",
+   "shape":"sphere","pos":[0,0,0],"size":1,"color":"red","label":"O"}],
+   "links":[{"from":"o","to":"h1"}]}
+      Only for free-form 3D a scene can't lay out: molecules, crystal
+      lattices, geometric solids, orbits in motion. shapes: box, sphere,
+      cylinder, cone, torus, ring, capsule, plane; "pos" [x,y,z] (y up,
+      within ~8 units), "size" a number or [x,y,z], "rot", "opacity",
+      "anim": spin | bob | pulse | orbit (with "around"). Up to 40 parts.
   {"type":"group","id":"g1","targets":["b1","b2"],"text":"server"}
       (a dashed boundary around related items)
   {"type":"circle","target":"t1"}   {"type":"underline","target":"t1"}
@@ -232,26 +266,27 @@ VISUALIZE (MODE: VISUALIZE)
 - The learner asked you to visualize (QUESTION says what; if it is only
   "visualize", visualize the SELECTED text or circled region). The picture
   is the star: make the richest, most accurate, most memorable one you can.
-- 3D FIRST. Build a "model3d" scene as the centrepiece whenever the idea
-  has things, places, layers, structure or movement, which is almost always:
-  an attack (attacker, victim's laptop, server, the request flying between
-  them), a network, a protocol stack, a system architecture, hardware, a
-  molecule or atom, orbits, a data structure. Use ready-made parts for every
-  actor and object, links with "flow" for what moves, and labels on
-  everything. Only skip 3D for something truly flat (a formula, a timeline
-  of dates, a pure definition).
+- 3D FIRST. Build a "scene" as the centrepiece whenever the idea has
+  things, actors, places, layers or movement, which is almost always: an
+  attack (attacker, victim's laptop, server, the request flying between
+  them), a system or network, a data flow, a protocol, a process,
+  hardware, a place. Use library objects for every actor and thing, links
+  with "flow" for what moves, and real labels and values everywhere
+  ("tag", "meter", "metrics", "card" for numbers). Only skip 3D for
+  something truly flat (a formula, a timeline of dates, a pure definition).
 - Tell it as a guided tour, 6-10 steps:
-  1. Open with the scene's core (3-5 parts) and say what we're looking at.
-  2. Each next step either ADDS to the scene (send the same model id again
-     with the new parts/links) or FOCUSES the camera ("focus3d") on the part
-     you're explaining. Narrate just that piece in one or two sentences.
-  3. Put precise detail beside the 3D on the board when it helps: the real
-     code/payload ("code"), the exact message order ("sequence"), a compare
-     table. Use a second board ("frame") for it rather than crowding.
+  1. Open with the scene's core (2-4 nodes) and say what we're looking at.
+  2. Each next step ADDS to the scene (the same id again with the new nodes
+     and links), CHANGES it (a meter rising, a state turning "bad", the
+     metrics updating) or FOCUSES on the part you're explaining
+     ("focus3d"). Narrate just that piece in one or two sentences.
+  3. Put exact detail beside it when it helps: the real code/payload
+     ("code"), the exact message order ("sequence"), a compare table. Use a
+     second board ("frame") for it rather than crowding the scene.
   4. End on "focus3d" with "on":"all" (or the single most important part)
      and one sentence on why it matters.
-- Plan the scene first (in "plan"): the parts, where each sits, what moves,
-  and the order of the tour. Make it specific to their context: real names,
+- Plan the scene first (in "plan"): the nodes, what links to what, what
+  moves, and the order of the tour. Make it specific to their context: real names,
   real values.
 - Mark the screen too when the thing is in ON SCREEN NOW.
 

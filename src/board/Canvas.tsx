@@ -13,14 +13,21 @@
 import { toPng } from "html-to-image";
 import katex from "katex";
 import rough from "roughjs";
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BoardItem } from "../lib/api";
 import { Pen, drawGroup, fadeIn, finishAll, fontReady, labelWidth, makeTip, reveal, revealIn, stroke, writeHtml, writeLabel } from "./pen";
 import { CYCLE, FILLS, INK, SHAPE_PADDING, STROKES, fillStyleOf, isShape, outlineKind, prewarm, shapeDrawables, type Shape } from "./shapes";
 import { findIcon } from "./icons";
 import type { Model3D } from "./model3d";
+import "./iso/iso.css";
+import { iconMarkup } from "./iso/lucide";
+import { canvasMeasure, mountScene, type SceneHandle } from "./iso/render";
+import { cardSize, modelFrom, solve } from "./iso/solve";
+import { describe as describeScene, type SceneIn } from "./iso/spec";
 
-const NODE_TYPES = new Set(["write", "formula", "box", "graph", "table", "icon", "code", "sequence", "model3d"]);
+const NODE_TYPES = new Set(["write", "formula", "box", "graph", "table", "icon", "code", "sequence", "model3d", "scene"]);
+/** The steps a scene has received so far (each step is the item as the lesson sent it). */
+const sceneSteps = (it: BoardItem): SceneIn[] => (Array.isArray(it.history) && it.history.length ? (it.history as SceneIn[]) : [it as unknown as SceneIn]);
 // Panels: a board can hold several "whiteboards" side by side, joined by wires.
 const FRAME_W = 440;
 const FRAME_GAP = 170;
@@ -76,6 +83,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
   const groups = useRef(new Map<string, { g: SVGGElement; key: string }>());
   const decorBox = useRef(new Map<string, Rect>()); // extents of arrows, frames, marks
   const drawn = useRef(new Set<string>()); // drawn (animated) once
+  const started3d = useRef(new Set<string>()); // 3D scenes already told to start
   const written = useRef(new Set<string>()); // text hand-written once
   const restored = useRef(new Set<string>()); // restored boards: write at once, no animation
   const inks = useRef(new Map<string, SVGGElement>()); // the hand-written letters, kept
@@ -106,6 +114,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
     flowLast.current = null;
     flowMap.current.clear();
     drawn.current.clear();
+    started3d.current.clear();
     written.current.clear();
     restored.current.clear();
     inks.current.clear();
@@ -128,6 +137,17 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
         if (!NODE_TYPES.has(raw.type) && !DECOR_TYPES.has(raw.type) && raw.type !== "frame") continue;
         const item = { ...raw, id: raw.id || `auto${++autoId}` };
         const at = next.findIndex((n) => n.id === item.id && NODE_TYPES.has(n.type) && NODE_TYPES.has(item.type));
+        if (item.type === "scene") {
+          // A scene keeps every step it was sent; the scene itself works out what changed.
+          const step = { ...raw } as BoardItem;
+          delete step.history;
+          if (at >= 0 && next[at].type === "scene") {
+            const was = next[at];
+            next[at] = { ...was, text: item.text ?? was.text, history: [...sceneSteps(was), step], x: was.x, y: was.y };
+          } else if (at >= 0) next[at] = { ...item, history: [step] };
+          else next.push({ ...item, history: [step] });
+          continue;
+        }
         if (at >= 0 && item.type === "model3d" && next[at].type === "model3d") {
           // A 3D scene sent again adds to it: keep what was there (caption,
           // earlier parts and links) and append the new ones. Nothing restarts.
@@ -176,6 +196,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           if (i.type === "frame") return `${i.id}: panel "${i.text ?? ""}"`;
           if (i.type === "sequence") return `${i.id}: sequence diagram ${i.text ? `"${i.text}" ` : ""}(${(i.steps ?? []).map((st) => st.note ?? `${st.from}->${st.to}: ${st.text ?? ""}`).join("; ")})`;
           if (i.type === "model3d") return `${i.id}: 3D model "${i.text ?? ""}" (${(i.objects ?? []).map((o) => o.label ?? o.shape).join(", ")})`;
+          if (i.type === "scene") return `${i.id}: ${describeScene(modelFrom(sceneSteps(i)))}`;
           if (i.type === "code") return `${i.id}: code ${i.lang ?? ""} "${(i.text ?? "").split("\n")[0]}…"`;
           if (i.type === "icon") return `${i.id}: icon ${i.icon ?? ""} "${i.text ?? ""}"${i.in ? ` in ${i.in}` : ""}`;
           if (DECOR_TYPES.has(i.type)) return `${i.id}: ${i.type} on ${i.target}`;
@@ -599,7 +620,21 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           });
           seqDone.current.set(id, parts.length);
           if (Number.isFinite(done)) P.pause(120);
-        } else if (it.type === "model3d" && !drawn.current.has(id)) {
+        } else if (it.type === "scene" && !started3d.current.has(id)) {
+          started3d.current.add(id);
+          drawn.current.add(id);
+          written.current.add(id);
+          const host = el.querySelector<HTMLDivElement & { __iso?: SceneHandle }>(".iso-host");
+          const instantly = restored.current.has(id);
+          const n = sceneSteps(it).reduce((s, st) => s + (Array.isArray(st.nodes) ? st.nodes.length : 0), 0) || 3;
+          const [at] = instantly ? [performance.now()] : P.slot(700 + Math.min(12, n) * 130);
+          setTimeout(() => {
+            if (!host) return;
+            host.dataset.go = instantly ? "now" : "anim";
+            host.__iso?.start(instantly);
+          }, Math.max(0, at - performance.now()));
+        } else if (it.type === "model3d" && !started3d.current.has(id)) {
+          started3d.current.add(id);
           drawn.current.add(id);
           written.current.add(id);
           const host = el.querySelector<HTMLDivElement & { __m3d?: Model3D }>(".m3d");
@@ -703,12 +738,16 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
         // The camera flies to a part of a 3D scene when the pen gets there.
         if (!drawn.current.has(id)) {
           const node = get(it.target);
-          const host = node ? nodeEls.current.get(node.id)?.querySelector<HTMLDivElement & { __m3d?: Model3D }>(".m3d") : null;
+          const nodeEl = node ? nodeEls.current.get(node.id) : null;
+          const host = nodeEl?.querySelector<HTMLDivElement & { __m3d?: Model3D; __iso?: SceneHandle }>(".m3d, .iso-host");
           if (!host) continue; // the scene isn't on the board yet: try again next pass
           drawn.current.add(id);
           const on = it.on === "all" ? null : it.on ?? null;
           const [at] = restored.current.has(id) ? [performance.now()] : P.slot(500);
-          setTimeout(() => host.__m3d?.focus(on), Math.max(0, at - performance.now()));
+          setTimeout(() => {
+            host.__m3d?.focus(on);
+            host.__iso?.focus(on);
+          }, Math.max(0, at - performance.now()));
         }
         continue;
       }
@@ -1041,6 +1080,7 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
     );
   }
   if (item.type === "model3d") return <Model3DNode item={item} refFn={refFn} onAsk={onAsk} />;
+  if (item.type === "scene") return <SceneNode item={item} refFn={refFn} onAsk={onAsk} />;
 
   if (item.type === "formula") {
     let html = "";
@@ -1175,6 +1215,63 @@ function Model3DNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTML
         {failed && <div className="m3d-failed">3D isn't available here</div>}
       </div>
       {item.text && <div className="graph-label">{item.text}</div>}
+      <div className="m3d-hint">drag to turn · click a part to ask</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- cozy isometric scenes
+
+function SceneNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: (it: BoardItem) => void }) {
+  const host = useRef<HTMLDivElement & { __iso?: SceneHandle }>(null);
+  const ask = useRef(onAsk);
+  ask.current = onAsk;
+  const steps = sceneSteps(item);
+  const latest = useRef(steps);
+  latest.current = steps;
+  // inside a panel the card keeps to the panel's width
+  const lim = item.in ? { maxW: 440, minW: 340, maxH: 440, minH: 260 } : { maxW: 820, maxH: 560 };
+  const limRef = useRef(lim);
+  limRef.current = lim;
+  // Sized here, before the board measures it; the card only ever grows during a lesson.
+  const grown = useRef({ w: 0, h: 0 });
+  const want = useMemo(() => {
+    try {
+      return cardSize(solve(modelFrom(steps), canvasMeasure), lim);
+    } catch {
+      return { w: 420, h: 300 };
+    }
+  }, [steps, item.in]); // eslint-disable-line react-hooks/exhaustive-deps
+  grown.current = { w: Math.max(grown.current.w, want.w), h: Math.max(grown.current.h, want.h) };
+  useEffect(() => {
+    const h = host.current;
+    if (!h) return;
+    let handle: SceneHandle | null = null;
+    try {
+      handle = mountScene(h, latest.current, {
+        icon: iconMarkup,
+        ownSize: false,
+        ...limRef.current,
+        onPick: (label) => ask.current?.({ type: "scene", text: label }),
+      });
+    } catch (e) {
+      console.error("scene failed", e);
+      h.textContent = "This picture couldn't be drawn.";
+      return;
+    }
+    h.__iso = handle;
+    if (h.dataset.go) handle.start(h.dataset.go === "now");
+    return () => {
+      handle?.dispose();
+      if (h) h.__iso = undefined;
+    };
+  }, [item.id]);
+  useEffect(() => {
+    host.current?.__iso?.update(steps);
+  }, [steps]);
+  return (
+    <div ref={refFn} data-id={item.id} className="node scene">
+      <div className="iso-host" ref={host} style={{ width: grown.current.w, height: grown.current.h }} />
       <div className="m3d-hint">drag to turn · click a part to ask</div>
     </div>
   );

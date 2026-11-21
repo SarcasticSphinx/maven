@@ -181,6 +181,8 @@ select.speed:hover { background: rgba(31,30,29,.06); }
 
 /* 3D models */
 .node.model3d { cursor: grab; display: flex; flex-direction: column; align-items: center; }
+.node.scene { cursor: default; user-select: none; -webkit-user-select: none; display: flex; flex-direction: column; align-items: center; }
+.node.scene .iso-host { flex: none; }
 .node.model3d:active { cursor: grabbing; }
 .m3d { position: relative; width: 380px; height: 280px; border-radius: 12px; touch-action: none; }
 .m3d.big { width: 660px; height: 440px; }
