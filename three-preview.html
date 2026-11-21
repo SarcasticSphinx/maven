@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>Maven 3D preview</title><style>html { background: #7d8799 !important; }</style></head>
+  <body>
+    <div id="root"></div>
+    <script>window.__noAutoLesson = true; window.__noAutoTalk = true;</script>
+    <script type="module">
+      import "/src/dev/mock.ts";
+      import "/src/board/main.tsx";
+      const lesson = JSON.parse(document.getElementById("lesson").textContent);
+      setTimeout(() => {
+        const emit = window.__mavenEmitEvent;
+        emit("board:open", { phase: "capturing", app: "Firefox", from: [40, 40] });
+        emit("board:open", { phase: "context", selection: "CSRF", app: "Firefox" });
+        emit("lesson:start", { id: "V1", mode: "visualize", selection: "CSRF", model: "Claude Sonnet 5.5", title: "CSRF" });
+        lesson.forEach((step, index) => setTimeout(() => emit("lesson:step", { id: "V1", index, step }), 200 + index * 120));
+        setTimeout(() => emit("lesson:done", { id: "V1", cost: 0.06, ttft_ms: 900, spend: 0.2, cap: 3 }), 1600);
+      }, 400);
+    </script>
+    <script type="application/json" id="lesson">[{"say": "Here's the whole stage. You on your laptop, your bank on the right, and someone who wants your money on the left.", "tone": "curious", "board": [{"type": "model3d", "id": "m1", "text": "CSRF: one click, your money moves", "objects": [{"id": "atk", "kind": "attacker", "pos": [-5, 0, 0], "label": "Attacker"}, {"id": "you", "kind": "laptop", "pos": [0, 0, 0], "color": "blue", "label": "Your browser"}, {"id": "bank", "kind": "server", "pos": [5, 0, 0], "color": "green", "label": "bank.com"}]}]}, {"say": "The attacker never touches the bank. They put up a page, and get you to open it.", "tone": "serious", "board": [{"type": "model3d", "id": "m1", "objects": [{"id": "evil", "kind": "document", "pos": [-2.5, 0, 1.5], "color": "red", "label": "evil.com page"}], "links": [{"from": "atk", "to": "evil", "label": "hosts", "arrow": true, "color": "red"}, {"from": "evil", "to": "you", "label": "you open it", "arrow": true, "color": "red"}]}, {"type": "focus3d", "target": "m1", "on": ["atk", "evil"]}]}, {"say": "That page makes your own browser send the bank a transfer request. Watch it go.", "tone": "reveal", "board": [{"type": "model3d", "id": "m1", "objects": [{"id": "ck", "kind": "cookie", "pos": [2.5, 1.6, 0], "scale": 0.7, "anim": "bob", "label": "session cookie"}], "links": [{"from": "you", "to": "bank", "flow": true, "arc": true, "label": "POST /transfer", "color": "red"}]}, {"type": "focus3d", "target": "m1", "on": ["you", "bank", "ck"]}]}, {"say": "And here's the trick: the browser attaches your session cookie by itself \u2014 so to the bank, this is you.", "tone": "warning", "board": [{"type": "focus3d", "target": "m1", "on": "ck"}]}, {"say": "This is all the attacker's page needs. Line two is their account.", "tone": "serious", "board": [{"type": "frame", "id": "f1", "text": "The forged form", "color": "red"}, {"type": "code", "id": "c1", "in": "f1", "lang": "html", "text": "<form action=\"https://bank.com/transfer\" method=\"POST\">\n  <input name=\"to\" value=\"ATTACKER-ACC\">\n  <input name=\"amount\" value=\"1000\">\n<\/form>\n<script>document.forms[0].submit()<\/script>", "highlight": [2, 5], "label": "submits itself on load"}]}, {"say": "The fix is a secret token the bank puts in its real form. The attacker's page can't read it, so the forged request arrives without it.", "tone": "calm", "board": [{"type": "model3d", "id": "m1", "objects": [{"id": "tok", "kind": "lock", "pos": [5, 1.8, 0], "scale": 0.7, "color": "green", "anim": "pulse", "label": "CSRF token check"}]}, {"type": "focus3d", "target": "m1", "on": ["bank", "tok"]}]}, {"say": "So the whole attack hangs on one thing: the bank trusting a cookie alone.", "tone": "recap", "board": [{"type": "focus3d", "target": "m1", "on": "all"}]}]</script>
+  </body>
+</html>

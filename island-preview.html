@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Maven island preview</title>
+    <style>
+      html { background: linear-gradient(#2b3346, #4a5670) !important; }
+      .notch-fake { position: fixed; left: 50%; top: 0; width: 208px; height: 37.5px; translate: -50% 0; background: #000; border-radius: 0 0 12px 12px; z-index: 99; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div class="notch-fake"></div>
+    <div id="root"></div>
+    <script type="module">
+      import "/src/dev/mock.ts";
+      import "/src/island/main.tsx";
+    </script>
+  </body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 2,
+  "name": "Maven Reader Bridge",
+  "version": "0.1.0",
+  "description": "Gives the Maven desktop tutor the article you're reading when you ask it to explain something, and lets it highlight inside the page.",
+  "icons": { "128": "icon128.png" },
+  "permissions": ["tabs", "<all_urls>"],
+  "background": { "scripts": ["background.js"], "persistent": true },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["Readability.js", "content.js"], "run_at": "document_idle" }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "maven-reader@maven.local",
+      "strict_min_version": "115.0",
+      "data_collection_permissions": { "required": ["websiteContent"] }
+    }
+  }
+}

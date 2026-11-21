@@ -1,0 +1,400 @@
+//! Provider adapters. Every provider sits behind `stream()`, so swapping a model
+//! is a settings change. Two wire formats cover all providers in models.json:
+//! Anthropic Messages (with prompt caching) and OpenAI-compatible chat
+//! completions (Groq, Gemini's OpenAI endpoint, OpenAI).
+//!
+//! Keys stay here in Rust; the webview never sees them.
+
+use crate::store::{ModelDef, ModelsConfig};
+use anyhow::{anyhow, bail, Result};
+use futures_util::StreamExt;
+use once_cell::sync::Lazy;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+/// One shared HTTP/2 client: TLS + connection stay warm between hotkey presses.
+pub static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
+    reqwest::Client::builder()
+        .pool_idle_timeout(Duration::from_secs(600))
+        .pool_max_idle_per_host(4)
+        .tcp_keepalive(Duration::from_secs(30))
+        .http2_keep_alive_interval(Duration::from_secs(30))
+        .http2_keep_alive_while_idle(true)
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .expect("http client")
+});
+
+#[derive(Clone)]
+pub struct Part {
+    pub text: String,
+    /// Put a cache breakpoint after this part (Anthropic). Others cache prefixes implicitly.
+    pub cache: bool,
+    /// (media type, base64 data): an image instead of text.
+    pub image: Option<(String, String)>,
+}
+pub fn part(text: impl Into<String>, cache: bool) -> Part {
+    Part { text: text.into(), cache, image: None }
+}
+pub fn image_part(mime: &str, b64: &str) -> Part {
+    Part { text: String::new(), cache: false, image: Some((mime.to_string(), b64.to_string())) }
+}
+fn keep(p: &Part) -> bool {
+    p.image.is_some() || !p.text.is_empty()
+}
+
+#[derive(Clone)]
+pub struct Msg {
+    pub role: &'static str,
+    pub parts: Vec<Part>,
+}
+
+pub struct Req {
+    pub system: Vec<Part>,
+    pub messages: Vec<Msg>,
+    pub max_tokens: u32,
+}
+
+#[derive(Default, Serialize, Clone, Debug)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// The provider's own figure for what this call cost (OpenRouter reports it).
+    pub billed: Option<f64>,
+}
+
+pub fn cost(m: &ModelDef, u: &Usage, free: bool) -> f64 {
+    if free && m.free_tier {
+        return 0.0;
+    }
+    if let Some(b) = u.billed {
+        return b;
+    }
+    let per = 1_000_000.0;
+    (u.input as f64 * m.input
+        + u.output as f64 * m.output
+        + u.cache_read as f64 * m.cache_read.unwrap_or(m.input)
+        + u.cache_write as f64 * m.cache_write.unwrap_or(m.input))
+        / per
+}
+
+pub async fn stream(
+    cfg: &ModelsConfig,
+    model: &ModelDef,
+    key: &str,
+    req: &Req,
+    mut on_text: impl FnMut(&str),
+) -> Result<Usage> {
+    let base = cfg
+        .providers
+        .get(&model.provider)
+        .map(|p| p.base.trim_end_matches('/').to_string())
+        .ok_or_else(|| anyhow!("unknown provider {}", model.provider))?;
+
+    let anthropic = model.provider == "anthropic";
+    let resp = if anthropic {
+        let system: Vec<Value> = req
+            .system
+            .iter()
+            .filter(|p| !p.text.trim().is_empty())
+            .map(|p| block(p))
+            .collect();
+        let messages: Vec<Value> = req
+            .messages
+            .iter()
+            .map(|m| json!({"role": m.role, "content": m.parts.iter().filter(|p| keep(p)).map(block).collect::<Vec<_>>()}))
+            .collect();
+        let mut body = json!({
+            "model": model.id,
+            "max_tokens": req.max_tokens,
+            "stream": true,
+            "system": system,
+            "messages": messages,
+        });
+        merge_extra(&mut body, &model.extra);
+        CLIENT
+            .post(format!("{base}/v1/messages"))
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await?
+    } else {
+        let mut messages = vec![];
+        let has_image = req.messages.iter().any(|m| m.parts.iter().any(|p| p.image.is_some()));
+        if model.cache_control || has_image {
+            // Content as parts so Claude-via-OpenRouter gets the same cache breakpoints
+            // as the direct Anthropic adapter (system + me.md + examples, then Block A).
+            let sys = |p: &Part| if model.cache_control { block(p) } else { json!({"type": "text", "text": p.text}) };
+            let system: Vec<Value> = req.system.iter().filter(|p| !p.text.trim().is_empty()).map(sys).collect();
+            messages.push(json!({"role": "system", "content": system}));
+            for m in &req.messages {
+                let parts: Vec<Value> = m.parts.iter().filter(|p| keep(p)).map(|p| oa_block(p, model.cache_control)).collect();
+                messages.push(json!({"role": m.role, "content": parts}));
+            }
+        } else {
+            let system = req.system.iter().map(|p| p.text.as_str()).filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+            messages.push(json!({"role": "system", "content": system}));
+            for m in &req.messages {
+                let text = m.parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n");
+                messages.push(json!({"role": m.role, "content": text}));
+            }
+        }
+        let mut body = json!({
+            "model": model.id,
+            "max_tokens": req.max_tokens,
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "messages": messages,
+        });
+        if model.provider == "openrouter" {
+            body["usage"] = json!({"include": true});
+        }
+        merge_extra(&mut body, &model.extra);
+        let mut r = CLIENT.post(format!("{base}/chat/completions")).bearer_auth(key);
+        if model.provider == "openrouter" {
+            r = r.header("X-Title", "Maven");
+        }
+        r.json(&body).send().await?
+    };
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let msg = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.pointer("/error/message")
+                    .or_else(|| v.pointer("/0/error/message"))
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| text.chars().take(300).collect());
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            let who = cfg.providers.get(&model.provider).map(|p| p.label.as_str()).unwrap_or(&model.provider);
+            bail!(
+                "{} {}: {} — {who} rejected the saved key. Copy the whole key again from {who}'s website and save it in Settings → API keys → {who}.",
+                model.label,
+                status.as_u16(),
+                msg
+            );
+        }
+        if status.as_u16() == 402 {
+            bail!("{} 402: {} — out of credit on this account.", model.label, msg);
+        }
+        bail!("{} {}: {}", model.label, status.as_u16(), msg);
+    }
+
+    let mut usage = Usage::default();
+    let mut buf = String::new();
+    let mut bytes = resp.bytes_stream();
+    while let Some(chunk) = bytes.next().await {
+        let chunk = chunk?;
+        buf.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(nl) = buf.find('\n') {
+            let line = buf[..nl].trim_end_matches('\r').to_string();
+            buf.drain(..=nl);
+            let Some(data) = line.strip_prefix("data:") else { continue };
+            let data = data.trim();
+            if data == "[DONE]" || data.is_empty() {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+            if anthropic {
+                match v["type"].as_str().unwrap_or("") {
+                    "message_start" => {
+                        let u = &v["message"]["usage"];
+                        usage.input = u["input_tokens"].as_u64().unwrap_or(0);
+                        usage.cache_read = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
+                        usage.cache_write = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                        usage.output = u["output_tokens"].as_u64().unwrap_or(0);
+                    }
+                    "content_block_delta" => {
+                        if let Some(t) = v["delta"]["text"].as_str() {
+                            on_text(t);
+                        }
+                    }
+                    "message_delta" => {
+                        if let Some(o) = v["usage"]["output_tokens"].as_u64() {
+                            usage.output = o;
+                        }
+                    }
+                    "error" => bail!("{}: {}", model.label, v["error"]["message"].as_str().unwrap_or("stream error")),
+                    _ => {}
+                }
+            } else {
+                if let Some(t) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                    on_text(t);
+                }
+                if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+                    let cached = u.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    let written = u.pointer("/prompt_tokens_details/cache_write_tokens").and_then(Value::as_u64).unwrap_or(0);
+                    usage.input = u["prompt_tokens"].as_u64().unwrap_or(0).saturating_sub(cached + written);
+                    usage.cache_read = cached;
+                    usage.cache_write = written;
+                    usage.output = u["completion_tokens"].as_u64().unwrap_or(0);
+                    usage.billed = u.get("cost").and_then(Value::as_f64);
+                }
+                if let Some(e) = v.get("error").filter(|e| e.is_object()) {
+                    bail!("{}: {}", model.label, e["message"].as_str().unwrap_or("stream error"));
+                }
+            }
+        }
+    }
+    Ok(usage)
+}
+
+/// OpenAI-compatible content part (OpenRouter, Gemini, OpenAI).
+fn oa_block(p: &Part, cache: bool) -> Value {
+    if let Some((mime, data)) = &p.image {
+        return json!({"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{data}")}});
+    }
+    if cache { block(p) } else { json!({"type": "text", "text": p.text}) }
+}
+
+fn block(p: &Part) -> Value {
+    if let Some((mime, data)) = &p.image {
+        return json!({"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}});
+    }
+    if p.cache {
+        json!({"type": "text", "text": p.text, "cache_control": {"type": "ephemeral"}})
+    } else {
+        json!({"type": "text", "text": p.text})
+    }
+}
+
+fn merge_extra(body: &mut Value, extra: &Option<Value>) {
+    if let Some(Value::Object(map)) = extra {
+        for (k, v) in map {
+            body[k] = v.clone();
+        }
+    }
+}
+
+/// Tiny authenticated GET that keeps the TLS/HTTP2 connection to a provider warm.
+pub async fn warm(cfg: &ModelsConfig, provider: &str, key: &str) {
+    let Some(p) = cfg.providers.get(provider) else { return };
+    let base = p.base.trim_end_matches('/');
+    let req = if provider == "anthropic" {
+        CLIENT
+            .get(format!("{base}/v1/models?limit=1"))
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01")
+    } else {
+        CLIENT.get(format!("{base}/models")).bearer_auth(key)
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(8), req.send()).await;
+}
+
+/// Pulls complete top-level JSON objects out of a token stream, whatever the
+/// line breaks look like. Lesson steps are emitted the moment their closing
+/// brace arrives, so step 1 plays while step 2 is still being generated.
+#[derive(Default)]
+pub struct ObjectScanner {
+    buf: String,
+    depth: i32,
+    in_str: bool,
+    esc: bool,
+    start: Option<usize>,
+}
+
+impl ObjectScanner {
+    pub fn push(&mut self, text: &str) -> Vec<Value> {
+        let mut out = vec![];
+        for ch in text.chars() {
+            let idx = self.buf.len();
+            self.buf.push(ch);
+            if self.in_str {
+                if self.esc {
+                    self.esc = false;
+                } else if ch == '\\' {
+                    self.esc = true;
+                } else if ch == '"' {
+                    self.in_str = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' if self.depth > 0 => self.in_str = true,
+                '{' => {
+                    if self.depth == 0 {
+                        self.start = Some(idx);
+                    }
+                    self.depth += 1;
+                }
+                '}' if self.depth > 0 => {
+                    self.depth -= 1;
+                    if self.depth == 0 {
+                        if let Some(s) = self.start.take() {
+                            if let Ok(v) = serde_json::from_str::<Value>(&self.buf[s..]) {
+                                out.push(v);
+                            }
+                        }
+                        self.buf.clear();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.depth == 0 && self.buf.len() > 4096 {
+            self.buf.clear();
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scanner_streams_steps_across_chunks() {
+        let mut s = ObjectScanner::default();
+        let mut got = vec![];
+        // Code fence, a brace inside a string, an escaped quote, and a step split across chunks.
+        for chunk in ["```json\n{\"say\": \"a {curly} \\\"quote\\\"\", \"board\": [{\"type\":\"write\",\"id\":\"t1\",\"te", "xt\":\"x\"}]}\n{\"say\":", " \"two\"}\n```"] {
+            got.extend(s.push(chunk));
+        }
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["say"], "a {curly} \"quote\"");
+        assert_eq!(got[0]["board"][0]["text"], "x");
+        assert_eq!(got[1]["say"], "two");
+    }
+
+    #[test]
+    fn cost_uses_cache_prices() {
+        let m: ModelDef = serde_json::from_value(serde_json::json!({
+            "provider": "anthropic", "id": "x", "label": "x", "input": 0.10, "output": 0.50, "cache_read": 0.01
+        }))
+        .unwrap();
+        let u = Usage { input: 5000, output: 500, ..Default::default() };
+        assert!((cost(&m, &u, false) - 0.00075).abs() < 1e-9);
+        let cached = Usage { input: 200, output: 500, cache_read: 4800, ..Default::default() };
+        assert!(cost(&m, &cached, false) < cost(&m, &u, false));
+        let billed = Usage { billed: Some(0.0042), ..u.clone() };
+        assert_eq!(cost(&m, &billed, false), 0.0042);
+    }
+
+    #[tokio::test]
+    async fn openrouter_adapter_reports_auth_errors() {
+        let cfg: ModelsConfig = serde_json::from_str(include_str!("../defaults/models.json")).unwrap();
+        let model = cfg.models["or-haiku"].clone();
+        let req = Req { system: vec![part("hi", true)], messages: vec![Msg { role: "user", parts: vec![part("hi", false)] }], max_tokens: 10 };
+        let err = stream(&cfg, &model, "sk-or-v1-invalid", &req, |_| {}).await.unwrap_err().to_string();
+        println!("adapter error: {err}");
+        assert!(err.contains("401"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn anthropic_adapter_reports_auth_errors() {
+        let cfg: ModelsConfig = serde_json::from_str(include_str!("../defaults/models.json")).unwrap();
+        let model = cfg.models["haiku"].clone();
+        let req = Req { system: vec![part("hi", false)], messages: vec![Msg { role: "user", parts: vec![part("hi", true)] }], max_tokens: 10 };
+        let err = stream(&cfg, &model, "sk-ant-invalid", &req, |_| {}).await.unwrap_err().to_string();
+        println!("adapter error: {err}");
+        assert!(err.contains("401"), "{err}");
+    }
+}

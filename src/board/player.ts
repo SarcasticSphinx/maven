@@ -1,0 +1,260 @@
+// The lesson player: a queue of steps where each step's AUDIO START triggers
+// its board drawing and screen marks. Timing is never guessed while speaking:
+// macOS tells us (via the helper) the moment each utterance begins.
+
+import { api, pronounce, type Step } from "../lib/api";
+
+type NativeEvent = { event: string; uid?: string };
+
+export type PlayerHooks = {
+  apply: (index: number, step: Step) => void; // draw board items + screen marks
+  caption: (text: string) => void;
+  finished: () => void;
+  change: () => void;
+  /** A check-in step finished speaking: playback is held for the learner's reply. */
+  checkin?: (index: number) => void;
+};
+
+export class Player {
+  private gen = 0;
+  steps: Step[] = [];
+  private applied = new Set<number>();
+  current = -1; // index whose audio most recently started
+  private ended = -1;
+  private streamDone = false;
+  paused = false;
+  speaking = false;
+  quiet = false;
+  speed = 1;
+  voice = "";
+  dict: Record<string, string> = {};
+  private quietTimer: number | undefined;
+  private quietWaiting = false;
+  private finishedFired = false;
+
+  constructor(private hooks: PlayerHooks) {}
+
+  /** New lesson (or a new answer appended to the board). */
+  reset() {
+    this.gen++;
+    this.steps = [];
+    this.applied.clear();
+    this.current = -1;
+    this.ended = -1;
+    this.streamDone = false;
+    this.paused = false;
+    this.speaking = false;
+    this.finishedFired = false;
+    this.quietWaiting = false;
+    window.clearTimeout(this.quietTimer);
+    void api.native("stopSpeech");
+    this.hooks.change();
+  }
+
+  stop() {
+    this.gen++;
+    window.clearTimeout(this.quietTimer);
+    this.speaking = false;
+    void api.native("stopSpeech");
+    this.hooks.change();
+  }
+
+  push(step: Step) {
+    this.steps.push(step);
+    const i = this.steps.length - 1;
+    if (this.quiet) {
+      if (this.quietWaiting && !this.paused) this.runQuiet(i);
+      else if (i === 0 && !this.paused) this.runQuiet(0);
+      return;
+    }
+    if (!step.say?.trim()) {
+      // A silent step (board only) plays as soon as the step before it started.
+      if (i === 0 || this.current >= i - 1) this.start(i);
+      return;
+    }
+    this.speak(i);
+  }
+
+  done() {
+    this.streamDone = true;
+    this.checkFinished();
+  }
+
+  private uid(i: number) {
+    return `${this.gen}:${i}`;
+  }
+
+  private speak(i: number) {
+    const step = this.steps[i];
+    const text = pronounce(step.say ?? "", this.dict);
+    // The lesson directs delivery: livelier for excitement, slower and weightier
+    // for warnings and key points, on top of your speed setting.
+    const rate = this.speed * toneRate(step.tone);
+    void api.native("speak", { uid: this.uid(i), text, rate, voice: this.voice || undefined });
+  }
+
+  private start(i: number) {
+    this.current = Math.max(this.current, i);
+    if (!this.applied.has(i)) {
+      this.applied.add(i);
+      this.hooks.apply(i, this.steps[i]);
+    }
+    this.hooks.caption(this.steps[i].say ?? "");
+    // Following silent steps ride along with this one.
+    let j = i + 1;
+    while (j < this.steps.length && !this.steps[j].say?.trim()) {
+      if (!this.applied.has(j)) {
+        this.applied.add(j);
+        this.hooks.apply(j, this.steps[j]);
+      }
+      this.current = j;
+      this.ended = j;
+      j++;
+    }
+    this.hooks.change();
+  }
+
+  onNative(ev: NativeEvent) {
+    if (!ev.uid) return;
+    const [g, idx] = ev.uid.split(":").map(Number);
+    if (g !== this.gen) return;
+    if (ev.event === "speech_start") {
+      this.speaking = true;
+      this.start(idx);
+    } else if (ev.event === "speech_end") {
+      this.ended = Math.max(this.ended, idx);
+      if (this.steps[idx]?.checkin && idx < this.steps.length - 1 && !this.paused) {
+        // "Make sense so far?": hold the rest until they answer (or stay quiet).
+        this.hold();
+        this.hooks.checkin?.(idx);
+      }
+      if (idx >= this.steps.length - 1) this.speaking = false;
+      this.checkFinished();
+      this.hooks.change();
+    }
+  }
+
+  private checkFinished() {
+    if (this.finishedFired || !this.streamDone) return;
+    const last = this.steps.length - 1;
+    if (last < 0 || (this.ended >= last && this.current >= last)) {
+      this.finishedFired = true;
+      this.speaking = false;
+      this.hooks.change();
+      this.hooks.finished();
+    }
+  }
+
+  // ------------------------------------------------ quiet mode (captions, no audio)
+
+  private runQuiet(i: number) {
+    this.quietWaiting = false;
+    if (i >= this.steps.length) {
+      this.quietWaiting = true;
+      this.checkFinished();
+      return;
+    }
+    this.start(i);
+    const words = (this.steps[i].say ?? "").split(/\s+/).filter(Boolean).length;
+    const ms = Math.max(1400, (words / 2.6) * 1000) / this.speed;
+    window.clearTimeout(this.quietTimer);
+    this.quietTimer = window.setTimeout(() => {
+      this.ended = i;
+      if (i + 1 < this.steps.length) this.runQuiet(i + 1);
+      else {
+        this.quietWaiting = true;
+        this.checkFinished();
+      }
+    }, ms);
+  }
+
+  // ------------------------------------------------ controls
+
+  /** Pause for the learner (they started talking, or a check-in). */
+  hold() {
+    if (this.paused || this.finishedFired || this.quiet) return;
+    this.paused = true;
+    void api.native("pauseSpeech");
+    this.hooks.change();
+  }
+
+  /** Carry on after hold(). */
+  resume() {
+    if (!this.paused) return;
+    this.paused = false;
+    void api.native("resumeSpeech");
+    this.hooks.change();
+  }
+
+  togglePause() {
+    if (this.finishedFired) return;
+    this.paused = !this.paused;
+    if (this.quiet) {
+      if (this.paused) window.clearTimeout(this.quietTimer);
+      else this.runQuiet(Math.max(0, this.current + (this.ended >= this.current ? 1 : 0)));
+    } else {
+      void api.native(this.paused ? "pauseSpeech" : "resumeSpeech");
+    }
+    this.hooks.change();
+  }
+
+  /** ← : replay the step that is (or was last) playing, then carry on. */
+  replay() {
+    const from = Math.max(0, this.current);
+    this.gen++;
+    window.clearTimeout(this.quietTimer);
+    void api.native("stopSpeech");
+    this.paused = false;
+    this.finishedFired = false;
+    this.ended = from - 1;
+    this.current = from - 1;
+    if (this.quiet) {
+      this.runQuiet(from);
+    } else {
+      for (let i = from; i < this.steps.length; i++) if (this.steps[i].say?.trim()) this.speak(i);
+    }
+    this.hooks.change();
+  }
+
+  setQuiet(q: boolean) {
+    if (q === this.quiet) return;
+    this.quiet = q;
+    if (this.steps.length && !this.finishedFired) {
+      // Carry on from the next unplayed step in the new mode.
+      const from = Math.max(0, this.ended + 1);
+      this.gen++;
+      void api.native("stopSpeech");
+      window.clearTimeout(this.quietTimer);
+      if (q) this.runQuiet(from);
+      else for (let i = from; i < this.steps.length; i++) if (this.steps[i].say?.trim()) this.speak(i);
+    }
+    this.hooks.change();
+  }
+
+  get finishedPlaying() {
+    return this.finishedFired;
+  }
+}
+
+/** Speaking pace for each tone the lesson can ask for (1 = your normal speed). */
+const TONE_RATE: Record<string, number> = {
+  excited: 1.08,
+  energetic: 1.08,
+  playful: 1.05,
+  quick: 1.1,
+  curious: 1.0,
+  friendly: 1.0,
+  reveal: 0.95,
+  serious: 0.93,
+  warning: 0.9,
+  calm: 0.94,
+  gentle: 0.94,
+  emphatic: 0.92,
+  recap: 0.97,
+};
+export function toneRate(tone?: string) {
+  if (!tone) return 1;
+  const t = tone.toLowerCase();
+  const key = Object.keys(TONE_RATE).find((k) => t.includes(k));
+  return key ? TONE_RATE[key] : 1;
+}

@@ -1,0 +1,13 @@
+MODE: {mode}
+CURRENT BOARD: {board}
+QUESTION: {question}
+RELATED KEPT TERMS:
+{related}
+RECENTLY WITH MAVEN (oldest first):
+{recent}
+ON SCREEN NOW (the text actually visible on their screen; screen marks may quote ONLY from this):
+"""{screen}"""
+WHERE IT APPEARS (selection marked with >>> <<<):
+"""{before} >>>{selection}<<< {after}"""
+SELECTED:
+"""{selection}"""

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Maven lasso preview</title>
+    <style>
+      #page { position: fixed; inset: 0; overflow: auto; background: #fff; font: 17px/1.6 Georgia, serif; color: #222; padding: 60px 120px; }
+      #page h1 { font: 600 30px -apple-system, system-ui; }
+    </style>
+  </head>
+  <body>
+    <div id="page">
+      <h1>Cross-site request forgery</h1>
+      <p>Cross-site request forgery, also known as <span id="t1">one-click attack or session riding</span>, is a type of malicious exploit of a website
+      where unauthorized commands are submitted from a user that the web application trusts.</p>
+      <p>The attack works because the browser <span id="t2">automatically sends the session cookie</span> with every request to the site,
+      so a form hidden on another page can act as you.</p>
+      <p>The usual defence is an <span id="t3">anti-CSRF token</span> that the attacker's page cannot read.</p>
+    </div>
+    <script type="module">
+      import "/src/dev/mock.ts";
+      import "/src/overlay/main.ts";
+      const r = (id) => { const b = document.getElementById(id).getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; };
+      window.onLassoDone = () => setTimeout(() => window.__mavenEmitEvent("overlay:draw", { shapes: [
+        { type: "highlight", rects: [r("t2")], color: "yellow" },
+        { type: "box", rects: [r("t3")] },
+        { type: "arrow", rects: [r("t2")], to: [r("t3")], label: "blocked by" },
+        { type: "underline", rects: [r("t1")] },
+        { type: "note", rects: [r("t1")], label: "also called" },
+      ] }), 700);
+      setTimeout(() => window.__mavenEmitEvent("lasso:start", {}), 600);
+    </script>
+  </body>
+</html>

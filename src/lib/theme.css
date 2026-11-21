@@ -1,0 +1,71 @@
+/* Maven design tokens: warm neutrals, one quiet accent, nothing decorative. */
+:root {
+  --bg: #faf9f5;
+  --panel: #ffffff;
+  --panel-2: #f5f4ee;
+  --board: #ffffff;
+  --ink: #1f1e1d;
+  --muted: #73726c;
+  --line: rgba(31, 30, 29, 0.11);
+  --hover: rgba(31, 30, 29, 0.05);
+  --active: rgba(31, 30, 29, 0.075);
+  --chalk: #1f1e1d;
+  --accent: #c96442;
+  --accent2: #1f1e1d;
+  --red: #b5452f;
+  --green: #4a7a52;
+  --btn: #1f1e1d;
+  --btn-ink: #faf9f5;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 28px rgba(0, 0, 0, 0.08);
+  --serif: "Source Serif 4 Variable", "Iowan Old Style", Georgia, serif;
+  --sans: "Geist Variable", -apple-system, system-ui, sans-serif;
+  --mono: "Geist Mono Variable", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #262624;
+    --panel: #30302e;
+    --panel-2: #1f1e1d;
+    --board: #30302e;
+    --ink: #faf9f5;
+    --muted: #a6a39b;
+    --line: rgba(222, 220, 209, 0.12);
+    --hover: rgba(222, 220, 209, 0.06);
+    --active: rgba(222, 220, 209, 0.1);
+    --chalk: #faf9f5;
+    --accent: #d97757;
+    --accent2: #faf9f5;
+    --red: #e07a64;
+    --green: #8bb892;
+    --btn: #faf9f5;
+    --btn-ink: #1f1e1d;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #262624;
+  --panel: #30302e;
+  --panel-2: #1f1e1d;
+  --board: #30302e;
+  --ink: #faf9f5;
+  --muted: #a6a39b;
+  --line: rgba(222, 220, 209, 0.12);
+  --hover: rgba(222, 220, 209, 0.06);
+  --active: rgba(222, 220, 209, 0.1);
+  --chalk: #faf9f5;
+  --accent: #d97757;
+  --accent2: #faf9f5;
+  --red: #e07a64;
+  --green: #8bb892;
+  --btn: #faf9f5;
+  --btn-ink: #1f1e1d;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; font-family: var(--sans); font-size: 13px; color: var(--ink); -webkit-font-smoothing: antialiased; }
+button { font: inherit; cursor: pointer; }
+input, select, textarea { font: inherit; color: var(--ink); }
+kbd { font-family: inherit; font-size: 12px; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--panel-2); }

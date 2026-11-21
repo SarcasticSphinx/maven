@@ -1,0 +1,112 @@
+# Maven
+
+**Multimodal Assistant for Voice-Explained Notions** — a macOS menu-bar tutor built from the *Select-to-Learn Overlay* build spec.
+
+Select text in any app, press **⌥Space**, and MAVEN explains it **out loud**, in the context of what you're reading, while it sketches key terms, formulas and arrows on a small hand-drawn board and points at things on your screen. Ask follow-ups by voice (Granola, hold Fn) or by typing. Nothing is saved unless you press **Keep**.
+
+---
+
+## Install / run
+
+The built app is at `/Applications/Maven.app` (menu-bar only, no Dock icon; look for the **M** in the menu bar).
+
+First launch opens **Settings → Setup**:
+
+1. **Accessibility**: lets MAVEN read your selection and the text around it.
+2. **Screen Recording**: used only locally (Apple Vision OCR) for apps with no selectable text and to find where to draw on screen. macOS may ask you to relaunch MAVEN.
+3. **API key**: OpenRouter or Anthropic (Claude Haiku 5.5 for quick lessons, Sonnet 5.5 for Expert). With only an OpenRouter key, MAVEN reaches the same Claude models through OpenRouter, with prompt caching. Optional: Groq, Gemini. Keys go into the macOS Keychain.
+4. **Onboarding interview**: 8 spoken questions → a draft `me.md` you approve line by line (or use the sample profile from the spec).
+5. **Chrome extension** (recommended): `chrome://extensions` → Developer mode → *Load unpacked* → `~/Maven/extension`.
+
+**Natural voice** (installed): Kokoro-82M runs locally on the GPU through Apple's MLX, about 5× faster than real time on an M4, free and offline. Settings → Voice lists the Natural voices first; "Automatic" uses *Heart*. Reinstall with `scripts/install-voice.sh`. If it ever fails, MAVEN falls back to the built-in macOS voice.
+
+> The app is ad-hoc signed (no Apple Developer ID), so after each rebuild macOS may ask for Accessibility/Screen Recording again.
+
+## Using it
+
+| Action | How |
+|---|---|
+| Circle anything | **Control + Option**, then draw around it (a glowing dot follows the pointer; Esc or right-click cancels). Maven captures that region, reads it, and sends the picture with the lesson |
+| Explain selection | Select text → **⌥Space** (change in Settings → General) |
+| Pause / resume | **Space** (board focused) or ❚❚ |
+| Replay last step | **←** or ↺ |
+| Speed | 0.8–1.5× selector |
+| Quiet mode | 🔇: captions on the board instead of audio |
+| Transcript | ☰ (hidden by default) |
+| Longer lesson | **Deeper** (Haiku, ~1,500 tokens) · **Expert** (Sonnet) |
+| Follow-up | Question box; hold **Fn** to dictate with Granola, or type |
+| Drill-down | Select a word on the board/transcript → **⌥Space** again; breadcrumb steps back |
+| Keep | Saves `~/Maven/notes/YYYY-MM-DD-term.md` + board PNG, adds the term to `knowledge.jsonl`; “Keep as example” also updates `examples.md` |
+| Close | **Esc** (works even when the board isn't focused). The lesson is forgotten. |
+
+## Files (`~/Maven`)
+
+| File | What |
+|---|---|
+| `me.md` | Your profile (interview-drafted, you approve every line) |
+| `examples.md` | 2–3 lessons you loved (few-shot) |
+| `knowledge.jsonl` | One line per kept term; up to 5 related terms are sent with each lookup |
+| `models.json` | **The single config file for model names + prices** |
+| `prompts/` | `core.txt`, `block_a.txt`, `block_b.txt`, editable without rebuilding |
+| `usage.jsonl` | time, model, tokens, cost, latency. **No text.** Rolling 90 days |
+| `notes/` | Kept lessons (point Settings → Notes folder at an Obsidian vault if you like) |
+| `extension/` | The Chrome extension, unpacked by the app |
+
+## Architecture
+
+```
+ ⌥Space ─► Rust core (Tauri 2) ──► maven-native (Swift helper, JSON Lines over stdio)
+             │  hotkey, routing,        Accessibility selection + clipboard fallback/restore,
+             │  budget guard,           PDFKit, ScreenCaptureKit + Vision OCR, AVSpeechSynthesizer,
+             │  Keychain, prompts       scroll watch
+             │
+             ├─► LLM adapters (reqwest, HTTP/2 kept warm, SSE streaming):
+             │     Anthropic Messages (prompt caching) · OpenAI-compatible (OpenRouter with cache_control, Groq, Gemini, OpenAI)
+             ├─► ws://127.0.0.1:47823 ◄── Chrome extension (Readability, in-page highlights)
+             │
+             ├─► Board window (React + rough.js + Caveat/Kalam + KaTeX), pre-created & hidden
+             │     lesson player: each step's AUDIO START triggers its drawing + screen marks
+             └─► Overlay windows (one per display, transparent, click-through)
+```
+
+* **Why a Swift helper?** Accessibility, NSPasteboard, ScreenCaptureKit, Vision, PDFKit and AVSpeech are native Swift APIs; FFI from Rust would be brittle. The helper stays alive, so a call costs microseconds.
+* **Why the board never steals focus:** it is shown with `orderFrontRegardless` (not `makeKeyAndOrderFront`), on every Space and over full-screen apps (`canJoinAllSpaces | fullScreenAuxiliary`). It takes focus only when the lesson ends, so the question box can receive Granola's paste.
+* **Notch island:** a transparent window over the camera notch (above the menu bar, click-through while closed). A light cursor poll opens it when the pointer touches the notch; it springs open Dynamic Island style with segments for the live lesson, voice, speed, quick model, budget and toggles. While a lesson plays, the closed island shows a live indicator beside the notch (`src/island`, `src-tauri/src/island.rs`).
+* **Lasso:** the Swift helper watches for Control + Option on its own (global key monitors, needs Accessibility). The overlay on that display takes the mouse, shows the dot and fading trail, and sends the outline; the helper captures that region with ScreenCaptureKit (Maven's own windows excluded), reads it with Vision, and the image goes to the model alongside the text. Needs Screen Recording.
+* **Live drawing:** one pen timeline (`src/board/pen.ts`, its own frame loop so it works the same in Safari's engine) draws everything in order, with a pen tip riding on the stroke: outlines traced, hatching sketched, labels hand-written glyph by glyph from Excalifont outlines, arrows shaft then head. It speeds up if it falls behind the voice. Shapes are cached templates (`src/board/shapes.ts`): rect, ellipse, diamond, triangle, hexagon, parallelogram, cylinder, cloud, document, person, note; plus groups, highlights, ticks and crosses.
+* **Board size:** the drawing stays at 100%; when it outgrows the board, the window grows (native animated resize), up to the screen.
+* **Board:** an Excalidraw-style whiteboard (white, dot grid, Excalifont, rough.js shapes in Open Color pastels). Nodes are placed in 2D like a diagram: an arrow's target goes right of / below its source, siblings stack, fan-ins sit under their sources, loose items flow in rows; placed nodes never move. Drag or scroll to pan, pinch to zoom, the % button fits. The view follows new drawing until you move it.
+* **Voice:** each step is split into sentences and synthesized in order by a warm Kokoro process (`~/Maven/voice/maven_tts.py`); the Swift helper plays the WAVs and emits the same start/end events as the system voice, so drawing stays in sync with speech.
+* **Streaming:** the model writes JSON Lines; a brace-matching scanner emits each step the moment it closes, so step 1 is spoken while later steps are still being generated.
+* **Caching:** system prompt + `me.md` + `examples.md`, then *Block A* (the document text, fixed per document in an in-memory reading buffer) are byte-identical across lookups in the same document → cache hits. *Block B* (mode, board, question, related terms, the local spot around the selection, selection) comes last.
+  *Deviation from the spec:* the spec puts “text before/after the selection” in Block A, which would change on every lookup and defeat caching; MAVEN keeps the whole document (≤6,000 words) in Block A and the selection's local spot in Block B.
+* **Budget guard:** month-to-date spend from `usage.jsonl`; ≥90% of the cap → cheapest keyed model for everything; ≥100% → stops and says so.
+
+## Build-phase status
+
+| Phase | Status |
+|---|---|
+| 1 Skeleton (menu bar, hotkey, AX + clipboard capture/restore, pre-created board, Esc) | ✅ |
+| 2 Lesson scripts (adapter interface, Anthropic, JSONL stream parser, me/examples, Keychain) | ✅ |
+| 3 Voice + board (AVSpeech, audio-driven drawing, controls, Quiet, pronunciation dict) | ✅ (Kokoro “Natural voice” not built; optional in the spec) |
+| 4 Reading context (Chrome extension + Readability, PDFKit, AX text, OCR fallback, buffer, earlier-pages summary) | ✅ (Chrome/Arc/Brave/Edge; Safari uses AX/OCR) |
+| 5 Questions, routing, speed (Groq/Gemini adapters, Deeper/Expert, warm connections, caching, usage log, benchmark) | ✅ |
+| 6 Memory + interview (interview, approve lines, daily learning question, Keep, knowledge, drill-down) | ✅ |
+| 7 Screen annotations (per-display click-through overlay, ext DOM → OCR location, auto-clear on Esc/scroll/20 s) | ✅ |
+| 8 Budget + settings | ✅ |
+| 9 Polish (launch at login, dark/light board, voice preview) | ✅. Developer-ID signing/notarization needs an Apple Developer account |
+
+**Verified here:** Rust core, Swift helper and frontend build cleanly; unit tests pass (stream parser, cost math, live Anthropic auth round-trip); the app launches, spawns the helper, seeds `~/Maven`, and the extension bridge accepts extensions and rejects web pages; board rendering checked in light and dark.
+**Needs you:** grant permissions, add an API key, then run the spec's “Done when” checks on your Mac (latency targets, specific apps).
+
+## Develop
+
+```sh
+pnpm install
+pnpm tauri dev                  # run with hot reload
+pnpm dev  # then open http://localhost:1420/desk.html (board + notch island on a fake desktop), preview.html or settings-preview.html
+pnpm tauri build --bundles app  # → src-tauri/target/release/bundle/macos/MAVEN.app
+cd src-tauri && cargo test --lib
+```
+
+Requires Rust (rustup), Node + pnpm, Xcode Command Line Tools (for `swiftc`).

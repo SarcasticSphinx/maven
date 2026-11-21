@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Maven reads the text you select so it can explain it.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>After you select or circle something, Maven listens for a moment so you can say which part you want explained.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Maven turns what you say into text on your Mac, so it knows which part you want explained.</string>
+</dict>
+</plist>

@@ -1,0 +1,100 @@
+# Words Maven should hear correctly when you talk to it.
+# One term per line. A line "heard => meant" fixes something the speech
+# recogniser keeps getting wrong. Lines starting with # are ignored.
+# Maven also adds terms from your profile, recent topics, pronunciations
+# and the page you're on, every time it listens.
+
+# Web security
+IDOR
+CSRF
+XSS
+SSRF
+SQLi
+SQL injection
+XXE
+RCE
+LFI
+RFI
+SSTI
+JWT
+OAuth
+OpenID
+SAML
+SameSite
+CORS
+CSP
+HSTS
+TLS
+HTTPS
+DNS
+CVE
+CVSS
+OWASP
+Burp Suite
+Repeater
+Intruder
+payload
+nonce
+bug bounty
+HackerOne
+Bugcrowd
+Intigriti
+PortSwigger
+subdomain
+endpoint
+deserialization
+prototype pollution
+clickjacking
+open redirect
+race condition
+privilege escalation
+two-factor
+API key
+
+# Programming
+JavaScript
+TypeScript
+Python
+JSON
+YAML
+regex
+localhost
+GitHub
+Docker
+Kubernetes
+Linux
+bash
+curl
+npm
+
+# Common mishearings
+i door => IDOR
+i doors => IDORs
+eye door => IDOR
+eye doors => IDORs
+idor => IDOR
+see surf => CSRF
+sea surf => CSRF
+c surf => CSRF
+x s s => XSS
+ex ss => XSS
+s s r f => SSRF
+jay wt => JWT
+j w t => JWT
+jot => JWT
+o auth => OAuth
+oh auth => OAuth
+same site => SameSite
+cross site => cross-site
+course => CORS
+burp sweet => Burp Suite
+sequel injection => SQL injection
+sequel i => SQLi
+pay load => payload
+end point => endpoint
+sub domain => subdomain
+h t t p s => HTTPS
+java script => JavaScript
+type script => TypeScript
+json => JSON
+git hub => GitHub

@@ -1,0 +1,1752 @@
+//! MAVEN — Multimodal Assistant for Voice-Explained Notions.
+//! A menu-bar tutor: select text anywhere, press ⌥Space, and it explains out
+//! loud while sketching on a small board and pointing at your screen.
+
+mod ext;
+mod island;
+mod sheets;
+mod voicewords;
+mod lesson;
+mod llm;
+mod native;
+mod store;
+mod tts;
+
+use lesson::{LessonArgs, ReadingCtx};
+use native::Native;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+pub struct AppState {
+    native: once_cell::sync::OnceCell<Arc<Native>>,
+    pub ext: Arc<ext::Ext>,
+    pub session: parking_lot::Mutex<Option<Arc<ReadingCtx>>>,
+    pub buffer: parking_lot::Mutex<HashMap<String, lesson::BufEntry>>,
+    pub settings: parking_lot::RwLock<store::Settings>,
+    keys: parking_lot::Mutex<HashMap<String, Option<String>>>,
+    lesson_task: parking_lot::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    capturing: AtomicBool,
+    pub ocr_ready: AtomicBool,
+    annot_gen: AtomicU64,
+    pub lessons_today: AtomicU32,
+    pub session_terms: parking_lot::Mutex<Vec<String>>,
+    hotkey: parking_lot::Mutex<Option<Shortcut>>,
+    /// Lasso in progress: (frontmost app when it started, overlay window label).
+    lasso: parking_lot::Mutex<Option<(Value, String)>>,
+}
+
+impl AppState {
+    pub fn native(&self) -> Arc<Native> {
+        self.native.get().expect("helper started").clone()
+    }
+    pub fn key(&self, provider: &str) -> Option<String> {
+        let mut keys = self.keys.lock();
+        keys.entry(provider.to_string()).or_insert_with(|| store::get_key(provider)).clone()
+    }
+}
+
+fn esc_shortcut() -> Shortcut {
+    "Escape".parse().unwrap()
+}
+
+// ---------------------------------------------------------------- windows (macOS behaviour)
+
+/// Float above everything, on every Space, including over full-screen apps,
+/// and don't hide when another app is active.
+fn make_floating(win: &WebviewWindow, level: isize) {
+    let w = win.clone();
+    let _ = win.run_on_main_thread(move || unsafe {
+        if let Ok(ptr) = w.ns_window() {
+            let obj: &objc2::runtime::AnyObject = &*(ptr as *mut objc2::runtime::AnyObject);
+            // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary
+            let behavior: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
+            let _: () = objc2::msg_send![obj, setCollectionBehavior: behavior];
+            let _: () = objc2::msg_send![obj, setLevel: level];
+            let _: () = objc2::msg_send![obj, setHidesOnDeactivate: false];
+        }
+    });
+}
+
+/// Show a window WITHOUT activating MAVEN, so the app you're reading keeps
+/// keyboard focus (orderFrontRegardless instead of makeKeyAndOrderFront).
+fn order_front(win: &WebviewWindow) {
+    let w = win.clone();
+    let _ = win.run_on_main_thread(move || unsafe {
+        if let Ok(ptr) = w.ns_window() {
+            let obj: &objc2::runtime::AnyObject = &*(ptr as *mut objc2::runtime::AnyObject);
+            let _: () = objc2::msg_send![obj, orderFrontRegardless];
+        }
+    });
+}
+
+/// Puts the board beside the pointer at its default size. Returns where the
+/// pointer is relative to the board (points), so the board can grow out of it.
+fn place_board(app: &AppHandle, board: &WebviewWindow) -> Option<(f64, f64)> {
+    let Ok(cur) = app.cursor_position() else { return None };
+    let mon = app
+        .monitor_from_point(cur.x, cur.y)
+        .ok()
+        .flatten()
+        .or_else(|| board.primary_monitor().ok().flatten());
+    let Some(mon) = mon else { return None };
+    let s = mon.scale_factor();
+    let (mx, my) = (mon.position().x as f64, mon.position().y as f64);
+    let (mw, mh) = (mon.size().width as f64, mon.size().height as f64);
+    // Every lesson starts on the default-size board; it grows as the drawing needs.
+    let _ = board.set_size(tauri::LogicalSize::new(BOARD_W, BOARD_H));
+    let (w, h) = (BOARD_W * s, BOARD_H * s);
+    let mut x = cur.x + 18.0 * s;
+    let mut y = cur.y + 22.0 * s;
+    if x + w > mx + mw - 8.0 * s {
+        x = cur.x - w - 18.0 * s;
+    }
+    if y + h > my + mh - 8.0 * s {
+        y = cur.y - h - 14.0 * s;
+    }
+    x = x.clamp(mx + 8.0 * s, (mx + mw - w - 8.0 * s).max(mx));
+    y = y.clamp(my + 30.0 * s, (my + mh - h - 8.0 * s).max(my));
+    let _ = board.set_position(PhysicalPosition::new(x, y));
+    Some(((cur.x - x) / s, (cur.y - y) / s))
+}
+
+/// Put the board in place but keep it invisible and click-through. Maven only
+/// shows it (`reveal_board`) when a lesson actually starts drawing; answers that
+/// are just spoken, or marked on the real screen, never open it.
+fn show_board_stealth(app: &AppHandle, board: &WebviewWindow) -> Option<(f64, f64)> {
+    let from = place_board(app, board);
+    let _ = board.set_shadow(false);
+    let _ = board.set_ignore_cursor_events(true);
+    order_front(board);
+    from
+}
+
+/// The first drawing arrived: the board grows out of the pointer (web side)
+/// and starts taking the mouse; the window shadow follows once it has landed.
+#[tauri::command]
+fn reveal_board(app: AppHandle) {
+    sheets::BOARD_SHOWN.store(true, Ordering::SeqCst);
+    if let Some(b) = app.get_webview_window("board") {
+        let _ = b.set_ignore_cursor_events(false);
+        order_front(&b);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(520)).await;
+            let _ = b.set_shadow(true);
+        });
+    }
+}
+
+const BOARD_W: f64 = 480.0;
+const BOARD_H: f64 = 470.0;
+
+fn create_windows(app: &AppHandle) -> tauri::Result<()> {
+    // Pre-created and hidden: showing it on hotkey costs one orderFront, not a webview boot.
+    let board = WebviewWindowBuilder::new(app, "board", WebviewUrl::App("index.html".into()))
+        .title("Maven")
+        .inner_size(BOARD_W, BOARD_H)
+        .min_inner_size(360.0, 300.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .shadow(true)
+        .focused(false)
+        .visible(false)
+        .build()?;
+    make_floating(&board, 25);
+
+    for (i, m) in app.available_monitors()?.iter().enumerate() {
+        let s = m.scale_factor();
+        let w = WebviewWindowBuilder::new(app, format!("overlay-{i}"), WebviewUrl::App("overlay.html".into()))
+            .title("Maven overlay")
+            .position(m.position().x as f64 / s, m.position().y as f64 / s)
+            .inner_size(m.size().width as f64 / s, m.size().height as f64 / s)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .focused(false)
+            .visible(false)
+            .build()?;
+        let _ = w.set_ignore_cursor_events(true); // click-through
+        make_floating(&w, 24);
+    }
+    sheets::create(app, make_floating)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- extra boards
+
+#[tauri::command]
+fn open_sheet(app: AppHandle, index: usize) {
+    if index < sheets::COUNT {
+        sheets::open(&app, index);
+    }
+}
+
+/// A sheet asks for more room for its drawing (same as the main board).
+#[tauri::command]
+fn grow_sheet(window: tauri::WebviewWindow, width: f64, height: f64) {
+    island::grow_window(&window, width, height);
+}
+
+#[tauri::command]
+fn close_sheet(app: AppHandle, window: tauri::WebviewWindow) {
+    sheets::close_one(&app, window.label());
+}
+
+#[tauri::command]
+fn hide_main_board(app: AppHandle) {
+    sheets::hide_main(&app);
+}
+
+#[tauri::command]
+fn close_sheets(app: AppHandle) {
+    sheets::close_all(&app);
+}
+
+#[tauri::command]
+fn set_wires(app: AppHandle, wires: Vec<sheets::Wire>) {
+    sheets::set_wires(&app, wires);
+}
+
+fn open_settings(app: &AppHandle, tab: Option<&str>) {
+    let url = format!("settings.html{}", tab.map(|t| format!("#{t}")).unwrap_or_default());
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.emit("settings:tab", tab.unwrap_or(""));
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    if let Ok(w) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
+        .title("Maven Settings")
+        .inner_size(820.0, 680.0)
+        .min_inner_size(640.0, 520.0)
+        .build()
+    {
+        let _ = w.set_focus();
+    }
+}
+
+// ---------------------------------------------------------------- hotkey
+
+fn register_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
+    let new: Shortcut = spec.parse().map_err(|e| format!("Invalid hotkey '{spec}': {e:?}"))?;
+    let gs = app.global_shortcut();
+    let state = app.state::<AppState>();
+    let mut cur = state.hotkey.lock();
+    if let Some(old) = cur.take() {
+        let _ = gs.unregister(old);
+    }
+    gs.register(new).map_err(|e| format!("Could not register '{spec}' (another app may own it): {e}"))?;
+    *cur = Some(new);
+    Ok(())
+}
+
+async fn on_hotkey(app: AppHandle) {
+    stop_listening(&app);
+    let state = app.state::<AppState>();
+    if state.capturing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _guard = scopeguard(|| app.state::<AppState>().capturing.store(false, Ordering::SeqCst));
+    let native = state.native();
+    let Some(board) = app.get_webview_window("board") else { return };
+
+    let front = native.call("frontmost", json!({}), 500).await.unwrap_or_default();
+    let front_pid = front["pid"].as_u64().unwrap_or(0);
+
+    // Hotkey pressed while MAVEN itself is frontmost → drill down into a word
+    // selected on the board or in the transcript.
+    if front_pid == std::process::id() as u64 && board.is_visible().unwrap_or(false) {
+        let _ = board.emit("board:drill", ());
+        return;
+    }
+
+    // App denylist: do nothing at all in password managers / banking apps.
+    let name = front["name"].as_str().unwrap_or("").to_lowercase();
+    let bundle = front["bundleId"].as_str().unwrap_or("").to_lowercase();
+    let deny = state.settings.read().denylist.clone();
+    if deny.iter().any(|d| {
+        let d = d.trim().to_lowercase();
+        !d.is_empty() && (name == d || bundle == d || name.contains(&d))
+    }) {
+        return;
+    }
+
+    cancel_running(&state);
+    tts::cancel();
+    let _ = native.call("stopSpeech", json!({}), 300).await;
+    clear_annotations_inner(&app).await;
+
+    let t0 = Instant::now();
+    let from = show_board_stealth(&app, &board);
+    let _ = app.global_shortcut().register(esc_shortcut());
+    let _ = board.emit("board:open", json!({"phase": "capturing", "app": front["name"], "from": from}));
+
+    let cap = match native.call("capture", json!({"clipboard": true}), 2000).await {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = board.emit("board:open", json!({"phase": "error", "error": e.to_string()}));
+            return;
+        }
+    };
+    let selection = cap["selection"].as_str().unwrap_or("").trim().to_string();
+    if selection.is_empty() {
+        // Nothing selected: Maven becomes an assistant and listens for a question.
+        if state.settings.read().listen {
+            let _ = board.emit("board:open", json!({"phase": "assist", "app": front["name"], "from": from}));
+            drop(_guard);
+            start_assist(app.clone(), front.clone());
+            return;
+        }
+        let perms = native.call("permissions", json!({"prompt": false}), 500).await.unwrap_or_default();
+        let _ = board.emit(
+            "board:open",
+            json!({"phase": "empty", "app": front["name"], "accessibility": perms["accessibility"]}),
+        );
+        let _ = app.emit_to("board", "board:reveal", ());
+        return;
+    }
+    let _ = board.emit(
+        "board:open",
+        json!({"phase": "context", "selection": selection, "app": front["name"], "method": cap["method"],
+               "capture_ms": t0.elapsed().as_millis()}),
+    );
+
+    state.ocr_ready.store(false, Ordering::SeqCst);
+    let _ = native.call("clearOcr", json!({}), 300).await;
+    let ctx = lesson::build_context(&state, &cap).await;
+    voicewords::push(&state, &format!("{} {} {} {}", ctx.title, ctx.before, ctx.selection, ctx.after));
+    let ctx = Arc::new(ctx);
+    *state.session.lock() = Some(ctx.clone());
+
+    // Pre-read the screen for annotations when the context didn't already OCR it.
+    // Browser pages too: marks are drawn with the pen on the screen layer, and
+    // the extension only takes the ones OCR can't place.
+    if state.settings.read().annotations && ctx.source != "ocr" && ctx.pid > 0 {
+        let n = native.clone();
+        let pid = ctx.pid;
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if n.call("ocr", json!({"pid": pid}), 6000).await.is_ok() {
+                app2.state::<AppState>().ocr_ready.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+
+    tauri::async_runtime::spawn(listen_then_start(app.clone(), LessonArgs { mode: "quick".into(), ..Default::default() }));
+}
+
+// ---------------------------------------------------------------- lasso (Ctrl+Option)
+
+/// Diagnostics for the lasso: ~/Maven/logs/lasso.log (rewritten each lasso).
+fn lasso_trace(line: &str, fresh: bool) {
+    let dir = store::root().join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("lasso.log");
+    let stamp = chrono::Local::now().format("%H:%M:%S%.3f");
+    let body = format!("{stamp} {line}\n");
+    if fresh {
+        let _ = std::fs::write(p, body);
+    } else if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        use std::io::Write;
+        let _ = f.write_all(body.as_bytes());
+    }
+}
+
+#[tauri::command]
+fn lasso_log(line: String) {
+    lasso_trace(&format!("[overlay] {line}"), false);
+}
+
+fn denied(state: &AppState, front: &Value) -> bool {
+    let name = front["name"].as_str().unwrap_or("").to_lowercase();
+    let bundle = front["bundleId"].as_str().unwrap_or("").to_lowercase();
+    state.settings.read().denylist.iter().any(|d| {
+        let d = d.trim().to_lowercase();
+        !d.is_empty() && (name == d || bundle == d || name.contains(&d))
+    })
+}
+
+/// Ctrl+Option: the screen under the pointer becomes a canvas to circle things on.
+async fn start_lasso(app: AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.settings.read().lasso || state.capturing.load(Ordering::SeqCst) {
+        return;
+    }
+    // Pressed again while Maven is listening or waiting for a circle: cancel.
+    if state.lasso.lock().is_some() || ASSIST_ACTIVE.load(Ordering::SeqCst) {
+        end_assist();
+        let _ = app.emit_to("board", "board:esc", ());
+        return;
+    }
+    let native = state.native();
+    let front = native.call("frontmost", json!({}), 500).await.unwrap_or_default();
+    if denied(&state, &front) {
+        return;
+    }
+    let voice = state.settings.read().listen;
+    // Stop whatever Maven was doing *before* the circling layer goes up:
+    // clearing old screen marks hides the overlay windows, so doing it after
+    // showing the layer left it invisible (no pointer, clicks still caught).
+    if voice {
+        cancel_running(&state);
+        tts::cancel();
+        let _ = native.call("stopSpeech", json!({}), 300).await;
+        stop_listening(&app);
+        clear_annotations_inner(&app).await;
+    }
+    let Ok(cur) = app.cursor_position() else { return };
+    let monitors = app.available_monitors().unwrap_or_default();
+    let idx = monitors
+        .iter()
+        .position(|m| {
+            let (p, s) = (m.position(), m.size());
+            cur.x >= p.x as f64 && cur.x < (p.x + s.width as i32) as f64 && cur.y >= p.y as f64 && cur.y < (p.y + s.height as i32) as f64
+        })
+        .unwrap_or(0);
+    let label = format!("overlay-{idx}");
+    let Some(w) = app.get_webview_window(&label) else { return };
+    let m = &monitors[idx.min(monitors.len().saturating_sub(1))];
+    lasso_trace(
+        &format!(
+            "start cursor=({:.0},{:.0}) monitor#{idx} pos={:?} size={:?} scale={} overlay outer={:?} size={:?} inner={:?} front={}",
+            cur.x, cur.y, m.position(), m.size(), m.scale_factor(), w.outer_position().ok(), w.outer_size().ok(), w.inner_size().ok(), front["name"]
+        ),
+        true,
+    );
+    *state.lasso.lock() = Some((front.clone(), label));
+    let _ = w.set_ignore_cursor_events(false);
+    let _ = w.show();
+    let _ = w.set_focus();
+    let _ = w.emit("lasso:start", ());
+    let trusted = native.call("lassoTrack", json!({"on": true}), 500).await;
+    system_cursor(&app, true);
+    lasso_trace(&format!("pointer tracking from macOS: {trusted:?}"), false);
+
+    // Control + Option is also "Hey Maven": listen right away. Circle something,
+    // just ask, or both; silence with no circle tells you so and closes.
+    if voice {
+        if let Some(board) = app.get_webview_window("board") {
+            let from = show_board_stealth(&app, &board);
+            let _ = app.global_shortcut().register(esc_shortcut());
+            let _ = board.emit("board:open", json!({"phase": "assist", "app": front["name"], "from": from, "method": "lasso"}));
+        }
+        start_assist(app.clone(), front);
+    }
+}
+
+/// Hide the Mac's own pointer while circling, so only Maven's coloured arrow
+/// shows. Done from Maven itself (the active app while the circling layer has
+/// focus). The window server only lets an app hide the pointer while it is in
+/// the background after "SetsCursorInBackground" is set on its connection, the
+/// same switch screen-annotation apps use. Hide and show stay balanced, and
+/// macOS shows the pointer again if Maven quits.
+fn system_cursor(app: &AppHandle, hide: bool) {
+    static HIDDEN: AtomicBool = AtomicBool::new(false);
+    if HIDDEN.swap(hide, Ordering::SeqCst) == hide {
+        return;
+    }
+    let _ = app.run_on_main_thread(move || unsafe {
+        use std::ffi::c_void;
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGMainDisplayID() -> u32;
+            fn CGDisplayHideCursor(display: u32) -> i32;
+            fn CGDisplayShowCursor(display: u32) -> i32;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            static kCFBooleanTrue: *const c_void;
+        }
+        extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+        }
+        if hide {
+            const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+            let conn = dlsym(RTLD_DEFAULT, c"_CGSDefaultConnection".as_ptr());
+            let set = dlsym(RTLD_DEFAULT, c"CGSSetConnectionProperty".as_ptr());
+            if !conn.is_null() && !set.is_null() {
+                let conn: extern "C" fn() -> i32 = std::mem::transmute(conn);
+                let set: extern "C" fn(i32, i32, *const c_void, *const c_void) -> i32 = std::mem::transmute(set);
+                if let Some(cls) = objc2::runtime::AnyClass::get(c"NSString") {
+                    let key: *mut objc2::runtime::AnyObject = objc2::msg_send![cls, stringWithUTF8String: c"SetsCursorInBackground".as_ptr()];
+                    let cid = conn();
+                    set(cid, cid, key as *const c_void, kCFBooleanTrue);
+                }
+            }
+            CGDisplayHideCursor(CGMainDisplayID());
+        } else {
+            CGDisplayShowCursor(CGMainDisplayID());
+        }
+    });
+}
+
+// ---------------------------------------------------------------- assistant (talk to Maven)
+
+static ASSIST_GEN: AtomicU64 = AtomicU64::new(0);
+static ASSIST_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The mouse is down in the lasso: wait for the circle before deciding.
+static ASSIST_DRAWING: AtomicBool = AtomicBool::new(false);
+/// A circle was captured during this assistant session.
+static ASSIST_CIRCLED: AtomicBool = AtomicBool::new(false);
+/// Some words have been heard during this session.
+static ASSIST_HEARD: AtomicBool = AtomicBool::new(false);
+
+fn end_assist() {
+    ASSIST_GEN.fetch_add(1, Ordering::SeqCst);
+    ASSIST_ACTIVE.store(false, Ordering::SeqCst);
+    ASSIST_DRAWING.store(false, Ordering::SeqCst);
+}
+
+fn start_assist(app: AppHandle, front: Value) {
+    let gen = ASSIST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    ASSIST_ACTIVE.store(true, Ordering::SeqCst);
+    ASSIST_DRAWING.store(false, Ordering::SeqCst);
+    ASSIST_CIRCLED.store(false, Ordering::SeqCst);
+    ASSIST_HEARD.store(false, Ordering::SeqCst);
+    tauri::async_runtime::spawn(assist_task(app, gen, front));
+}
+
+/// Listen for the learner, then act on what happened: a circle (teach it,
+/// focused on what they said), only words (answer the question, using the
+/// screen when it helps), or nothing (close quietly).
+async fn assist_task(app: AppHandle, gen: u64, front: Value) {
+    let state = app.state::<AppState>();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    LISTEN_GEN.fetch_add(1, Ordering::SeqCst);
+    let sid = format!("assist-{gen}");
+    *LISTEN_SID.lock() = sid.clone();
+    *LISTEN_TX.lock() = Some(tx);
+    let _ = app.emit_to("board", "board:listen", json!({"state": "start", "assist": true}));
+    // Up to 9 s to start talking; a 1.5 s pause ends the question.
+    let listening = state.native().call("listen", json!({"quiet": 9.0, "pause": 1.5, "max": 40, "sid": sid}), 10000).await;
+    let (text, reason) = match listening {
+        Ok(_) => tokio::time::timeout(Duration::from_secs(45), rx).await.ok().and_then(|r| r.ok()).unwrap_or_default(),
+        Err(e) => {
+            LISTEN_TX.lock().take();
+            let _ = app.emit_to("board", "board:listen", json!({"state": "unavailable", "error": e.to_string()}));
+            notice(&app, &format!("Voice is off ({e}). You can still circle something."));
+            // No voice: the circle still works. Wait for one (or for Esc).
+            for _ in 0..600 {
+                if ASSIST_GEN.load(Ordering::SeqCst) != gen || ASSIST_CIRCLED.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            (String::new(), "unavailable".to_string())
+        }
+    };
+    if ASSIST_GEN.load(Ordering::SeqCst) != gen {
+        return; // closed, or a newer Control + Option took over
+    }
+    let said = if reason == "skip" || reason == "cancel" || reason == "replaced" { String::new() } else { text.trim().to_string() };
+    // Background noise, a cough, "um…": not a question.
+    let said = if is_filler(&said) { String::new() } else { said };
+    let _ = app.emit_to("board", "board:listen", json!({"state": "done", "text": said}));
+
+    // If they are still circling (or the circle is being read), wait for it.
+    for _ in 0..250 {
+        if !ASSIST_DRAWING.load(Ordering::SeqCst) && !state.capturing.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if ASSIST_GEN.load(Ordering::SeqCst) != gen {
+        return;
+    }
+    ASSIST_ACTIVE.store(false, Ordering::SeqCst);
+
+    if ASSIST_CIRCLED.load(Ordering::SeqCst) && state.session.lock().is_some() {
+        let mode = if visualize_request(&said).is_some() { "visualize" } else { "quick" };
+        let focus = if said.is_empty() { None } else { Some(said) };
+        start_lesson_inner(&app, LessonArgs { mode: mode.into(), focus, ..Default::default() });
+    } else if !said.is_empty() {
+        hide_lasso(&app).await;
+        give_focus_back(&app, &front).await;
+        ask_flow(&app, said, front).await;
+    } else {
+        // Nothing circled, nothing said: never guess. Say so, then put everything away.
+        hide_lasso(&app).await;
+        give_focus_back(&app, &front).await;
+        notice(&app, "I didn't catch anything. Press Control + Option and ask whenever you like.");
+        tokio::time::sleep(Duration::from_millis(2600)).await;
+        if ASSIST_GEN.load(Ordering::SeqCst) == gen {
+            let _ = app.emit_to("board", "board:esc", ());
+        }
+    }
+}
+
+/// A short message for the notch (the board may be hidden).
+fn notice(app: &AppHandle, text: &str) {
+    let _ = app.emit_to("board", "board:notice", json!({"text": text}));
+}
+
+/// The circling layer took keyboard focus; hand it back to the app you were in.
+async fn give_focus_back(app: &AppHandle, front: &Value) {
+    let pid = front["pid"].as_i64().unwrap_or(0);
+    if pid > 0 && pid != std::process::id() as i64 {
+        let _ = app.state::<AppState>().native().call("activate", json!({"pid": pid}), 500).await;
+    }
+}
+
+/// "Visualize …" (also "visualise", "draw …", "show me …"): the learner wants a
+/// rich, interactive picture rather than a talk. Returns what to visualize
+/// (may be empty when they only said the command, e.g. while circling).
+fn visualize_request(said: &str) -> Option<String> {
+    let t = said.trim().trim_start_matches(|c: char| !c.is_alphanumeric());
+    let lower = t.to_lowercase();
+    for cmd in ["visualize", "visualise", "visualization of", "draw me", "draw", "show me", "sketch"] {
+        if let Some(rest) = lower.strip_prefix(cmd) {
+            if rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()) {
+                let topic = t[cmd.len()..].trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string();
+                return Some(topic);
+            }
+        }
+    }
+    None
+}
+
+/// Words the recogniser hears in noise or hesitation, which are not a request.
+fn is_filler(said: &str) -> bool {
+    const FILLER: &[&str] = &[
+        "um", "uh", "umm", "uhh", "hmm", "hm", "mm", "mhm", "ah", "oh", "eh", "er", "erm", "huh", "okay", "ok", "so", "and", "the", "a",
+        "yeah", "yes", "no", "hey", "hi", "hello", "thanks", "thank", "you", "maven", "bye", "well", "like", "wait", "nothing", "never", "mind",
+    ];
+    let words: Vec<String> = said
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.is_empty() || words.iter().all(|w| FILLER.contains(&w.as_str()))
+}
+
+/// Take the circling layer down without ending the assistant.
+async fn hide_lasso(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let taken = state.lasso.lock().take();
+    let _ = state.native().call("lassoTrack", json!({"on": false}), 500).await;
+    system_cursor(app, false);
+    if let Some((_, label)) = taken {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.set_ignore_cursor_events(true);
+            let _ = w.emit("lasso:cancel", ());
+        }
+    }
+}
+
+/// A spoken question with nothing circled: answer it like an assistant. The
+/// app you were in is read as context, and its window is OCR'd so the answer
+/// can point at things on your screen when that helps.
+async fn ask_flow(app: &AppHandle, said: String, front: Value) {
+    let state = app.state::<AppState>();
+    let native = state.native();
+    let pid = front["pid"].as_i64().unwrap_or(0);
+    let mut cap = if pid > 0 {
+        native.call("capture", json!({"clipboard": false, "pid": pid}), 2000).await.unwrap_or_default()
+    } else {
+        Value::Null
+    };
+    if !cap.is_object() {
+        cap = json!({});
+    }
+    cap["app"] = front.clone();
+    state.ocr_ready.store(false, Ordering::SeqCst);
+    let _ = native.call("clearOcr", json!({}), 300).await;
+    let ctx = lesson::build_context(&state, &cap).await;
+    voicewords::push(&state, &format!("{} {} {} {}", ctx.title, ctx.before, ctx.selection, ctx.after));
+    let selection = ctx.selection.clone();
+    *state.session.lock() = Some(Arc::new(ctx));
+    if state.settings.read().annotations && pid > 0 {
+        let n = native.clone();
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if n.call("ocr", json!({"pid": pid}), 6000).await.is_ok() {
+                app2.state::<AppState>().ocr_ready.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+    let _ = app.emit_to(
+        "board",
+        "board:open",
+        json!({"phase": "context", "selection": selection, "app": front["name"], "method": "voice", "question": said}),
+    );
+    let mode = if visualize_request(&said).is_some() { "visualize" } else { "ask" };
+    start_lesson_inner(app, LessonArgs { mode: mode.into(), focus: Some(said), ..Default::default() });
+}
+
+#[derive(serde::Deserialize)]
+struct Area {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[tauri::command]
+fn lasso_cancel(app: AppHandle) {
+    if ASSIST_ACTIVE.load(Ordering::SeqCst) {
+        end_assist();
+        let _ = app.emit_to("board", "board:esc", ());
+    }
+    let taken = app.state::<AppState>().lasso.lock().take();
+    let n = app.state::<AppState>().native();
+    tauri::async_runtime::spawn(async move {
+        let _ = n.call("lassoTrack", json!({"on": false}), 500).await;
+    });
+    system_cursor(&app, false);
+    if let Some((_, label)) = taken {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.set_ignore_cursor_events(true);
+            let _ = w.emit("lasso:cancel", ());
+        }
+    }
+}
+
+/// The learner finished circling: capture that region, read it, and teach it.
+#[tauri::command]
+async fn lasso_done(app: AppHandle, rect: Area, points: Vec<[f64; 2]>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let Some((front, label)) = state.lasso.lock().take() else { return Ok(()) };
+    let _ = state.native().call("lassoTrack", json!({"on": false}), 500).await;
+    system_cursor(&app, false);
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.set_ignore_cursor_events(true);
+    }
+    give_focus_back(&app, &front).await;
+    if state.capturing.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _guard = scopeguard(|| app.state::<AppState>().capturing.store(false, Ordering::SeqCst));
+    let native = state.native();
+    let Some(board) = app.get_webview_window("board") else { return Ok(()) };
+
+    let assisting = ASSIST_ACTIVE.load(Ordering::SeqCst);
+    let gen = ASSIST_GEN.load(Ordering::SeqCst);
+    if !assisting {
+        cancel_running(&state);
+        tts::cancel();
+        let _ = native.call("stopSpeech", json!({}), 300).await;
+        let from = show_board_stealth(&app, &board);
+        let _ = app.global_shortcut().register(esc_shortcut());
+        let _ = board.emit("board:open", json!({"phase": "capturing", "app": front["name"], "method": "lasso", "from": from}));
+    }
+
+    let cur = app.cursor_position().ok().map(|c| (c.x, c.y));
+    lasso_trace(&format!("done rect=({:.0},{:.0},{:.0},{:.0}) points={} cursor_px={:?}", rect.x, rect.y, rect.w, rect.h, points.len(), cur), false);
+    let snap = match native.call("snap", json!({"x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h, "poly": points}), 9000).await {
+        Ok(v) => {
+            lasso_trace(&format!("snap lines={} text={:?}", v["lines"], v["text"].as_str().unwrap_or("").chars().take(240).collect::<String>()), false);
+            if let Some(b) = v["image"].as_str() {
+                use base64::Engine;
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b) {
+                    let _ = std::fs::write(store::root().join("logs/last-lasso.jpg"), bytes);
+                }
+            }
+            v
+        }
+        Err(e) => {
+            lasso_trace(&format!("snap error: {e}"), false);
+            let msg = format!(
+                "Maven couldn't capture what you circled ({e}). Allow Screen Recording for Maven in Settings > Setup, then quit and reopen Maven."
+            );
+            let _ = board.emit("board:open", json!({"phase": "error", "error": msg}));
+            if assisting {
+                ASSIST_DRAWING.store(false, Ordering::SeqCst);
+            }
+            return Ok(());
+        }
+    };
+    let text = snap["text"].as_str().unwrap_or("").trim().to_string();
+    let selection = if text.is_empty() { "(the part of the screen the learner circled; see the image)".to_string() } else { text };
+    let _ = board.emit("board:open", json!({"phase": "context", "selection": selection, "app": front["name"], "method": "lasso"}));
+
+    let cap = json!({"selection": selection, "app": front, "windowTitle": ""});
+    let mut ctx = lesson::build_context(&state, &cap).await;
+    voicewords::push(&state, &format!("{} {} {} {}", ctx.title, ctx.before, ctx.selection, ctx.after));
+    if ctx.selection.trim().is_empty() {
+        ctx.selection = selection;
+    }
+    if let Some(img) = snap["image"].as_str().filter(|s| !s.is_empty()) {
+        ctx.image = Some((snap["mime"].as_str().unwrap_or("image/jpeg").to_string(), img.to_string()));
+    }
+    *state.session.lock() = Some(Arc::new(ctx));
+    state.ocr_ready.store(true, Ordering::SeqCst);
+    if assisting && ASSIST_GEN.load(Ordering::SeqCst) == gen {
+        // Still listening: if they haven't said anything 2.5 s after circling,
+        // stop waiting and explain the whole circle.
+        ASSIST_CIRCLED.store(true, Ordering::SeqCst);
+        ASSIST_DRAWING.store(false, Ordering::SeqCst);
+        let n = state.native();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            if ASSIST_GEN.load(Ordering::SeqCst) == gen && !ASSIST_HEARD.load(Ordering::SeqCst) {
+                let _ = n.call("stopListen", json!({"reason": "done", "sid": format!("assist-{gen}")}), 500).await;
+            }
+        });
+        return Ok(());
+    }
+    tauri::async_runtime::spawn(listen_then_start(app.clone(), LessonArgs { mode: "quick".into(), ..Default::default() }));
+    Ok(())
+}
+
+// ---------------------------------------------------------------- listen after selecting
+
+static LISTEN_TX: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<(String, String)>>> = parking_lot::Mutex::new(None);
+/// The listening session Rust is waiting on; events from any other session are ignored.
+static LISTEN_SID: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+static LISTEN_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// After a selection or a circle: listen for a moment so the learner can say
+/// which part they want ("just the second line", "why the cookie is sent").
+/// Silence means: explain the whole thing.
+async fn listen_then_start(app: AppHandle, mut args: LessonArgs) {
+    let state = app.state::<AppState>();
+    let gen = LISTEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if !state.settings.read().listen {
+        start_lesson_inner(&app, args);
+        return;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let sid = format!("sel-{gen}");
+    *LISTEN_SID.lock() = sid.clone();
+    *LISTEN_TX.lock() = Some(tx);
+    let _ = app.emit_to("board", "board:listen", json!({"state": "start"}));
+    if let Err(e) = state.native().call("listen", json!({"quiet": 2.6, "pause": 1.3, "max": 15, "sid": sid}), 10000).await {
+        LISTEN_TX.lock().take();
+        let _ = app.emit_to("board", "board:listen", json!({"state": "unavailable", "error": e.to_string()}));
+        if LISTEN_GEN.load(Ordering::SeqCst) == gen {
+            start_lesson_inner(&app, args);
+        }
+        return;
+    }
+    let (text, reason) = tokio::time::timeout(Duration::from_secs(20), rx).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+    if LISTEN_GEN.load(Ordering::SeqCst) != gen {
+        return; // closed, or a new selection replaced this one
+    }
+    let said = if reason == "skip" || reason == "replaced" { String::new() } else { text.trim().to_string() };
+    let said = if is_filler(&said) { String::new() } else { said };
+    let _ = app.emit_to("board", "board:listen", json!({"state": "done", "text": said}));
+    if !said.is_empty() {
+        if visualize_request(&said).is_some() {
+            args.mode = "visualize".into();
+        }
+        args.focus = Some(said);
+    }
+    start_lesson_inner(&app, args);
+}
+
+fn stop_listening(app: &AppHandle) {
+    LISTEN_GEN.fetch_add(1, Ordering::SeqCst);
+    if LISTEN_TX.lock().take().is_some() {
+        if let Some(n) = app.state::<AppState>().native.get() {
+            let n = n.clone();
+            let sid = LISTEN_SID.lock().clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = n.call("stopListen", json!({"reason": "cancel", "sid": sid}), 500).await;
+            });
+        }
+    }
+}
+
+struct Guard<F: FnMut()>(F);
+impl<F: FnMut()> Drop for Guard<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
+}
+fn scopeguard<F: FnMut()>(f: F) -> Guard<F> {
+    Guard(f)
+}
+
+fn cancel_running(state: &AppState) {
+    if let Some(h) = state.lesson_task.lock().take() {
+        h.abort();
+    }
+}
+
+fn start_lesson_inner(app: &AppHandle, args: LessonArgs) -> String {
+    let state = app.state::<AppState>();
+    cancel_running(&state);
+    let id = format!("L{}", chrono::Utc::now().timestamp_millis());
+    let h = tauri::async_runtime::spawn(lesson::run_lesson(app.clone(), id.clone(), args));
+    *state.lesson_task.lock() = Some(h);
+    id
+}
+
+// ---------------------------------------------------------------- annotations
+
+async fn clear_annotations_inner(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.annot_gen.fetch_add(1, Ordering::SeqCst);
+    let _ = app.emit("overlay:clear", ());
+    let circling = state.lasso.lock().as_ref().map(|(_, l)| l.clone());
+    let wires = sheets::has_wires(); // wires between boards live on the overlay too
+    for (label, w) in app.webview_windows() {
+        if label.starts_with("overlay-") && circling.as_deref() != Some(label.as_str()) && !wires {
+            let _ = w.hide();
+        }
+    }
+    if state.ext.connected() {
+        let _ = state.ext.request("clear", json!({}), 300).await;
+    }
+    if let Some(n) = state.native.get() {
+        let _ = n.call("watchScroll", json!({"on": false}), 300).await;
+    }
+}
+
+// ---------------------------------------------------------------- commands
+
+#[tauri::command]
+fn start_lesson(app: AppHandle, args: LessonArgs) -> String {
+    start_lesson_inner(&app, args)
+}
+
+#[tauri::command]
+fn cancel_lesson(state: tauri::State<AppState>) {
+    cancel_running(&state);
+}
+
+#[tauri::command]
+async fn close_board(app: AppHandle, keep_marks: Option<bool>) {
+    let state = app.state::<AppState>();
+    end_assist();
+    stop_listening(&app);
+    hide_lasso(&app).await;
+    cancel_running(&state);
+    // A spoken answer that ended on its own leaves its screen marks up a while
+    // longer (they clear themselves); Esc or closing the board clears them now.
+    let keep = keep_marks.unwrap_or(false);
+    if let Some(n) = state.native.get() {
+        tts::cancel();
+        let _ = n.call("stopSpeech", json!({}), 300).await;
+        if !keep {
+            let _ = n.call("clearOcr", json!({}), 300).await;
+        }
+    }
+    if !keep {
+        clear_annotations_inner(&app).await;
+    }
+    let _ = app.global_shortcut().unregister(esc_shortcut());
+    sheets::BOARD_SHOWN.store(false, Ordering::SeqCst);
+    sheets::close_all(&app);
+    if let Some(b) = app.get_webview_window("board") {
+        let _ = b.hide();
+    }
+    // Ephemeral by default: the lesson is forgotten with the board.
+    *state.session.lock() = None;
+}
+
+#[tauri::command]
+fn focus_board(app: AppHandle) {
+    if let Some(b) = app.get_webview_window("board") {
+        let _ = b.set_focus();
+    }
+}
+
+#[tauri::command]
+fn start_interview(app: AppHandle) {
+    if let Some(b) = app.get_webview_window("board") {
+        let _ = place_board(&app, &b);
+        order_front(&b);
+        let _ = b.set_focus();
+        let _ = app.global_shortcut().register(esc_shortcut());
+        let _ = b.emit("board:interview", ());
+    }
+}
+
+#[tauri::command]
+async fn native_call(state: tauri::State<'_, AppState>, cmd: String, mut args: Value) -> Result<Value, String> {
+    const ALLOWED: &[&str] = &["speak", "stopSpeech", "pauseSpeech", "resumeSpeech", "voices", "permissions", "stopListen", "listen", "outputRoute"];
+    if !ALLOWED.contains(&cmd.as_str()) {
+        return Err("not allowed".into());
+    }
+    match cmd.as_str() {
+        "speak" => {
+            let voice = args["voice"].as_str().map(String::from).unwrap_or_else(|| state.settings.read().voice.clone());
+            if let Some(v) = tts::resolve(&voice) {
+                let uid = args["uid"].as_str().unwrap_or("").to_string();
+                let text = args["text"].as_str().unwrap_or("").to_string();
+                let rate = args["rate"].as_f64().unwrap_or(1.0);
+                tts::speak(&state.native(), uid, text, v, rate);
+                return Ok(json!(true));
+            }
+            if voice.starts_with(tts::PREFIX) {
+                args["voice"] = Value::Null; // natural voice not installed: best built-in voice
+            }
+        }
+        "stopSpeech" => tts::cancel(),
+        "voices" => {
+            let mut list = tts::voice_list();
+            if let Ok(Value::Array(apple)) = state.native().call("voices", args, 5000).await {
+                list.extend(apple);
+            }
+            return Ok(Value::Array(list));
+        }
+        _ => {}
+    }
+    state.native().call(&cmd, args, 5000).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn annotate(app: AppHandle, actions: Vec<Value>) -> Result<Value, String> {
+    let state = app.state::<AppState>();
+    if !state.settings.read().annotations || actions.is_empty() {
+        return Ok(json!({"drawn": 0}));
+    }
+    let Some(_session) = state.session.lock().clone() else { return Ok(json!({"drawn": 0})) };
+    // No highlighter: a highlight request is drawn as an underline instead.
+    let actions: Vec<Value> = actions
+        .into_iter()
+        .take(6)
+        .map(|mut a| {
+            if a["type"] == "highlight" {
+                a["type"] = json!("underline");
+            }
+            a
+        })
+        .collect();
+    let gen = state.annot_gen.fetch_add(1, Ordering::SeqCst) + 1;
+
+    if actions.iter().any(|a| a["type"] == "clear") {
+        clear_annotations_inner(&app).await;
+    }
+    let actions: Vec<Value> = actions.into_iter().filter(|a| a["type"] != "clear").collect();
+    if actions.is_empty() {
+        return Ok(json!({"drawn": 0}));
+    }
+
+    // Wait briefly for the background OCR pass if it is still running.
+    for _ in 0..30 {
+        if state.ocr_ready.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut texts: Vec<String> = vec![];
+    for a in &actions {
+        texts.push(a["text"].as_str().unwrap_or("").to_string());
+        texts.push(a["to_text"].as_str().unwrap_or("").to_string());
+    }
+    let rects = state.native().call("locate", json!({"texts": texts}), 3000).await.unwrap_or(Value::Null);
+    let mut shapes = vec![];
+    let mut missed = vec![];
+    for (i, a) in actions.iter().enumerate() {
+        let from = rects.get(i * 2).cloned().unwrap_or(Value::Null);
+        let to = rects.get(i * 2 + 1).cloned().unwrap_or(Value::Null);
+        if from.as_array().map(|r| r.is_empty()).unwrap_or(true) {
+            missed.push(a.clone()); // not found on screen
+            continue;
+        }
+        shapes.push(json!({"type": a["type"], "rects": from, "to": to, "label": a["label"], "color": a["color"]}));
+    }
+    let drawn = shapes.len() as u64;
+    if drawn > 0 {
+        for (label, w) in app.webview_windows() {
+            if label.starts_with("overlay-") {
+                order_front(&w);
+            }
+        }
+        let _ = app.emit("overlay:draw", json!({"shapes": shapes}));
+        let _ = state.native().call("watchScroll", json!({"on": true}), 300).await;
+    }
+    // Quotes not found on screen are simply not marked: no guessing, and no
+    // marks inside parts of the page you can't see.
+    let _ = missed;
+
+    // Auto-clear after 60 s unless something newer was drawn.
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        if app2.state::<AppState>().annot_gen.load(Ordering::SeqCst) == gen {
+            clear_annotations_inner(&app2).await;
+        }
+    });
+    Ok(json!({"drawn": drawn}))
+}
+
+#[tauri::command]
+async fn clear_annotations(app: AppHandle) {
+    clear_annotations_inner(&app).await;
+}
+
+#[derive(Deserialize)]
+struct KeepArgs {
+    term: String,
+    transcript: Vec<String>,
+    script: String,
+    png: Option<String>,
+    as_example: bool,
+}
+
+#[tauri::command]
+async fn keep(state: tauri::State<'_, AppState>, args: KeepArgs) -> Result<String, String> {
+    use base64::Engine;
+    let session = state.session.lock().clone();
+    let (title, location) = session.as_ref().map(|s| (s.title.clone(), s.location.clone())).unwrap_or_default();
+    let spoken = args.transcript.join("\n\n");
+
+    let meta = lesson::utility(
+        &state,
+        "utility",
+        "Return ONLY JSON: {\"summary\": \"one line, under 20 words\", \"tags\": [\"2-4 lowercase topic tags\"]}",
+        &format!("TERM: {}\nDOCUMENT: {}\nLESSON:\n{}", args.term, title, spoken),
+    )
+    .await
+    .ok()
+    .and_then(|t| lesson::first_json(&t));
+    let summary = meta
+        .as_ref()
+        .and_then(|m| m["summary"].as_str().map(String::from))
+        .unwrap_or_else(|| args.transcript.first().cloned().unwrap_or_default());
+    let tags: Vec<String> = meta
+        .as_ref()
+        .and_then(|m| m["tags"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|t| t.as_str().map(String::from))
+        .collect();
+
+    let settings = state.settings.read().clone();
+    let dir = store::notes_dir(&settings);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut base = format!("{}-{}", store::today(), store::slug(&args.term));
+    let mut n = 2;
+    while dir.join(format!("{base}.md")).exists() {
+        base = format!("{}-{}-{n}", store::today(), store::slug(&args.term));
+        n += 1;
+    }
+    let mut md = format!("# {}\n\n", args.term);
+    md.push_str(&format!("*Kept {}*", store::today()));
+    if !title.is_empty() {
+        md.push_str(&format!(" · from **{}**", title));
+    }
+    if !location.is_empty() {
+        md.push_str(&format!(" · {}", location));
+    }
+    md.push_str(&format!("\n\n> {}\n\n", summary));
+    if !tags.is_empty() {
+        md.push_str(&format!("Tags: {}\n\n", tags.iter().map(|t| format!("#{}", t.replace(' ', "-"))).collect::<Vec<_>>().join(" ")));
+    }
+    if let Some(png) = args.png.as_ref().and_then(|p| p.split(',').nth(1).map(String::from)) {
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(png) {
+            let name = format!("{base}-board.png");
+            if std::fs::write(dir.join(&name), bytes).is_ok() {
+                md.push_str(&format!("![board]({name})\n\n"));
+            }
+        }
+    }
+    md.push_str("## Transcript\n\n");
+    md.push_str(&spoken);
+    md.push_str("\n\n<details><summary>Lesson script</summary>\n\n```json\n");
+    md.push_str(args.script.trim());
+    md.push_str("\n```\n</details>\n");
+    let path = dir.join(format!("{base}.md"));
+    std::fs::write(&path, md).map_err(|e| e.to_string())?;
+
+    store::add_knowledge(&store::KnownTerm { term: args.term.clone(), date: store::today(), summary, tags })
+        .map_err(|e| e.to_string())?;
+
+    if args.as_example {
+        // Keep at most 3 examples: a new favourite replaces the oldest.
+        let current = store::read("examples.md");
+        let mut parts: Vec<String> = current.split("\n## Example").map(String::from).collect();
+        let header = parts.remove(0);
+        parts.push(format!(": \"{}\" ({})\n{}\n", args.term, if title.is_empty() { "kept lesson" } else { &title }, args.script.trim()));
+        while parts.len() > 3 {
+            parts.remove(0);
+        }
+        let body = format!("{}{}", header.trim_end(), parts.iter().map(|p| format!("\n\n## Example{}", p.trim_end())).collect::<String>());
+        std::fs::write(store::path("examples.md"), body + "\n").map_err(|e| e.to_string())?;
+    }
+    Ok(path.to_string_lossy().into())
+}
+
+#[tauri::command]
+fn get_settings(state: tauri::State<AppState>) -> store::Settings {
+    state.settings.read().clone()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, settings: store::Settings) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let old = state.settings.read().clone();
+    if old.hotkey != settings.hotkey {
+        register_hotkey(&app, &settings.hotkey)?;
+    }
+    if old.launch_at_login != settings.launch_at_login {
+        let al = app.autolaunch();
+        let _ = if settings.launch_at_login { al.enable() } else { al.disable() };
+    }
+    store::save_settings(&settings).map_err(|e| e.to_string())?;
+    *state.settings.write() = settings.clone();
+    voicewords::push(&state, ""); // pronunciations are vocabulary too
+    let _ = app.emit("settings:changed", settings);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_models() -> store::ModelsConfig {
+    store::load_models()
+}
+
+#[tauri::command]
+fn key_status(state: tauri::State<AppState>) -> HashMap<String, bool> {
+    store::PROVIDERS.iter().map(|p| (p.to_string(), state.key(p).is_some())).collect()
+}
+
+#[tauri::command]
+fn set_key(state: tauri::State<AppState>, provider: String, key: String) -> Result<String, String> {
+    // A key pasted into the wrong row is saved where it belongs (sk-or-… is OpenRouter, etc.).
+    let provider = store::provider_for_key(&key).map(String::from).unwrap_or(provider);
+    store::set_key(&provider, &key).map_err(|e| e.to_string())?;
+    state.keys.lock().remove(&provider);
+    Ok(provider)
+}
+
+/// One tiny real call with the saved key, so a bad key shows up here and not mid-lesson.
+#[tauri::command]
+async fn test_key(state: tauri::State<'_, AppState>, provider: String) -> Result<String, String> {
+    let Some(api_key) = state.key(&provider) else { return Err("No key saved.".into()) };
+    let cfg = store::load_models();
+    let quick = state.settings.read().routing.quick.clone();
+    let mut models: Vec<(&String, &store::ModelDef)> = cfg.models.iter().filter(|(_, m)| m.provider == provider).collect();
+    models.sort_by(|a, b| (a.1.input + a.1.output).partial_cmp(&(b.1.input + b.1.output)).unwrap());
+    let Some((_, model)) = models
+        .iter()
+        .find(|(k, m)| **k == quick || m.same_as.as_deref() == Some(quick.as_str()))
+        .or(models.first())
+        .copied()
+    else {
+        return Err("No models for this provider in models.json.".into());
+    };
+    let req = llm::Req {
+        system: vec![llm::part("Reply with the single word: ready", false)],
+        messages: vec![llm::Msg { role: "user", parts: vec![llm::part("Ping", false)] }],
+        max_tokens: 16,
+    };
+    let t0 = Instant::now();
+    let mut reply = String::new();
+    llm::stream(&cfg, model, &api_key, &req, |t| reply.push_str(t)).await.map_err(|e| e.to_string())?;
+    Ok(format!("Works: {} answered in {} ms.", model.label, t0.elapsed().as_millis()))
+}
+
+#[tauri::command]
+fn spend_status(state: tauri::State<AppState>) -> Value {
+    let cap = state.settings.read().monthly_cap;
+    let spend = store::month_spend();
+    json!({"spend": spend, "cap": cap, "downgrade": cap > 0.0 && spend >= 0.9 * cap, "stopped": cap > 0.0 && spend >= cap})
+}
+
+/// The board asks for more room instead of zooming its drawing out.
+#[tauri::command]
+fn grow_board(app: AppHandle, width: f64, height: f64) {
+    if let Some(b) = app.get_webview_window("board") {
+        island::grow_window(&b, width, height);
+    }
+}
+
+#[tauri::command]
+fn island_panel(width: f64, height: f64) {
+    island::set_panel(width, height);
+}
+
+#[tauri::command]
+fn island_closed(width: f64) {
+    island::set_closed_width(width);
+}
+
+#[tauri::command]
+fn island_info() -> island::Notch {
+    island::info()
+}
+
+#[tauri::command]
+fn island_collapse(app: AppHandle) {
+    island::collapse(&app);
+}
+
+#[tauri::command]
+fn usage_rows() -> Vec<store::UsageRow> {
+    store::usage_rows()
+}
+
+#[tauri::command]
+async fn benchmark(state: tauri::State<'_, AppState>) -> Result<Vec<Value>, String> {
+    let cfg = store::load_models();
+    let mut out = vec![];
+    for (key_name, model) in cfg.models.iter() {
+        let Some(api_key) = state.key(&model.provider) else { continue };
+        let mut ttfts = vec![];
+        let mut totals = vec![];
+        let mut err = None;
+        for _ in 0..3 {
+            let t0 = Instant::now();
+            let mut first: Option<u128> = None;
+            let req = llm::Req {
+                system: vec![llm::part("You are a tutor. Reply with one short spoken sentence.", false)],
+                messages: vec![llm::Msg { role: "user", parts: vec![llm::part("Explain what a TCP handshake is.", false)] }],
+                max_tokens: 60,
+            };
+            match llm::stream(&cfg, model, &api_key, &req, |_| {
+                if first.is_none() {
+                    first = Some(t0.elapsed().as_millis());
+                }
+            })
+            .await
+            {
+                Ok(u) => {
+                    ttfts.push(first.unwrap_or(0) as u64);
+                    totals.push(t0.elapsed().as_millis() as u64);
+                    store::log_usage(&store::UsageRow {
+                        ts: chrono::Utc::now().to_rfc3339(),
+                        mode: "benchmark".into(),
+                        model: key_name.clone(),
+                        input: u.input,
+                        output: u.output,
+                        cache_read: u.cache_read,
+                        cache_write: u.cache_write,
+                        cost: llm::cost(model, &u, false),
+                        ttft_ms: first.unwrap_or(0) as u64,
+                        total_ms: t0.elapsed().as_millis() as u64,
+                    });
+                }
+                Err(e) => {
+                    err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        let med = |v: &mut Vec<u64>| {
+            v.sort();
+            v.get(v.len() / 2).copied()
+        };
+        out.push(json!({"key": key_name, "label": model.label, "ttft_ms": med(&mut ttfts), "total_ms": med(&mut totals), "error": err}));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn read_file(name: String) -> Result<String, String> {
+    if !["me.md", "examples.md", "knowledge.jsonl"].contains(&name.as_str()) {
+        return Err("not allowed".into());
+    }
+    Ok(store::read(&name))
+}
+
+#[tauri::command]
+fn write_file(name: String, body: String) -> Result<(), String> {
+    if !["me.md", "examples.md"].contains(&name.as_str()) {
+        return Err("not allowed".into());
+    }
+    std::fs::write(store::path(&name), body).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_path(which: String, state: tauri::State<AppState>) {
+    let p = match which.as_str() {
+        "notes" => store::notes_dir(&state.settings.read()),
+        "models" => store::path("models.json"),
+        "prompts" => store::path("prompts"),
+        "extension" => store::path("extension"),
+        "extension-firefox" => store::path("extension-firefox"),
+        "voice-words" => store::path("voice-words.txt"),
+        _ => store::root(),
+    };
+    let _ = std::process::Command::new("open").arg(p).spawn();
+}
+
+#[tauri::command]
+fn open_url(url: String) {
+    if url.starts_with("https://") || url.starts_with("x-apple.systempreferences:") {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+}
+
+#[tauri::command]
+fn open_settings_cmd(app: AppHandle, tab: Option<String>) {
+    open_settings(&app, tab.as_deref());
+}
+
+#[tauri::command]
+fn ext_status(state: tauri::State<AppState>) -> bool {
+    state.ext.connected()
+}
+
+#[derive(Deserialize)]
+struct Qa {
+    q: String,
+    a: String,
+}
+
+#[tauri::command]
+async fn interview_draft(state: tauri::State<'_, AppState>, answers: Vec<Qa>) -> Result<Vec<Value>, String> {
+    let transcript = answers.iter().map(|x| format!("Q: {}\nA: {}", x.q, x.a)).collect::<Vec<_>>().join("\n\n");
+    let out = lesson::utility(
+        &state,
+        "utility",
+        "You draft a learner profile file (me.md) for a voice tutor, using ONLY what the learner said in the interview. \
+         Never add facts they didn't state. Write short bullet-style lines like 'CSE student at RUET (Bangladesh).' or \
+         'Start with the plain meaning in one sentence.' Return ONLY JSON: \
+         {\"lines\": [{\"section\": \"About me\" | \"How to explain things to me\", \"text\": \"...\"}]} with 6-14 lines.",
+        &transcript,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let v = lesson::first_json(&out).ok_or("The model did not return a profile draft. Try again.")?;
+    Ok(v["lines"].as_array().cloned().unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct ProfileLine {
+    section: String,
+    text: String,
+}
+
+#[tauri::command]
+fn save_profile(app: AppHandle, lines: Vec<ProfileLine>) -> Result<(), String> {
+    let mut about = vec![];
+    let mut how = vec![];
+    for l in lines {
+        if l.text.trim().is_empty() {
+            continue;
+        }
+        if l.section.to_lowercase().contains("explain") {
+            how.push(format!("- {}", l.text.trim()));
+        } else {
+            about.push(format!("- {}", l.text.trim()));
+        }
+    }
+    let body = format!("# About me\n{}\n\n# How to explain things to me\n{}\n", about.join("\n"), how.join("\n"));
+    std::fs::write(store::path("me.md"), body).map_err(|e| e.to_string())?;
+    let state = app.state::<AppState>();
+    let mut s = state.settings.read().clone();
+    s.onboarded = true;
+    save_settings(app.clone(), s)
+}
+
+#[tauri::command]
+fn use_sample_profile(app: AppHandle) -> Result<(), String> {
+    if store::read("me.md").trim().is_empty() {
+        std::fs::write(store::path("me.md"), store::sample_profile()).map_err(|e| e.to_string())?;
+    }
+    let state = app.state::<AppState>();
+    let mut s = state.settings.read().clone();
+    s.onboarded = true;
+    save_settings(app.clone(), s)
+}
+
+#[tauri::command]
+async fn learning_check(app: AppHandle) -> Result<Option<String>, String> {
+    let state = app.state::<AppState>();
+    let today = store::today();
+    if state.settings.read().last_learning_question == today || state.lessons_today.load(Ordering::Relaxed) < 3 {
+        return Ok(None);
+    }
+    let mut s = state.settings.read().clone();
+    s.last_learning_question = today;
+    save_settings(app.clone(), s)?;
+    let recent: Vec<String> = state.session_terms.lock().iter().rev().take(12).cloned().collect();
+    let kept: Vec<String> = store::knowledge().iter().rev().take(10).map(|k| k.term.clone()).collect();
+    let out = lesson::utility(
+        &state,
+        "utility",
+        "You help a voice tutor personalise itself. From the topics a learner looked up, ask ONE short question \
+         (max 20 words) whose answer would improve future explanations, e.g. \"You've looked up five networking terms \
+         this week. Are you taking a networks course?\" Don't ask about anything the profile already answers. \
+         Return ONLY JSON {\"question\": \"...\"}, or {\"question\": null} if nothing is worth asking.",
+        &format!("PROFILE:\n{}\n\nLOOKED UP TODAY: {}\nKEPT RECENTLY: {}", store::read("me.md"), recent.join("; "), kept.join("; ")),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(lesson::first_json(&out).and_then(|v| v["question"].as_str().map(String::from)))
+}
+
+#[tauri::command]
+async fn propose_line(state: tauri::State<'_, AppState>, question: String, answer: String) -> Result<Value, String> {
+    let out = lesson::utility(
+        &state,
+        "utility",
+        "Turn the learner's answer into ONE short profile line for their me.md, using only what they said. \
+         Return ONLY JSON {\"section\": \"About me\" | \"How to explain things to me\", \"text\": \"...\"}.",
+        &format!("Q: {question}\nA: {answer}"),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    lesson::first_json(&out).ok_or_else(|| "no line proposed".into())
+}
+
+#[tauri::command]
+fn append_profile_line(section: String, text: String) -> Result<(), String> {
+    let mut body = store::read("me.md");
+    if body.trim().is_empty() {
+        body = "# About me\n\n# How to explain things to me\n".into();
+    }
+    let line = format!("- {} (added {})", text.trim(), store::today());
+    let heading = if section.to_lowercase().contains("explain") { "# How to explain things to me" } else { "# About me" };
+    let new = if let Some(pos) = body.find(heading) {
+        let after = pos + heading.len();
+        let rest = &body[after..];
+        let end = rest.find("\n# ").map(|i| after + i).unwrap_or(body.len());
+        let (a, b) = body.split_at(end);
+        format!("{}\n{}{}", a.trim_end(), line, if b.is_empty() { "\n".to_string() } else { format!("\n{b}") })
+    } else {
+        format!("{}\n\n{}\n{}\n", body.trim_end(), heading, line)
+    };
+    std::fs::write(store::path("me.md"), new).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- app
+
+pub fn run() {
+    store::ensure().expect("cannot create ~/Maven");
+    let settings = store::load_settings();
+
+    tauri::Builder::default()
+        // Wires between boards follow the windows when they move or grow.
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)) {
+                let l = window.label();
+                if l == "board" || l.starts_with("sheet-") {
+                    sheets::on_moved(window.app_handle());
+                }
+            }
+        })
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
+                    if *shortcut == esc_shortcut() {
+                        let _ = app.emit_to("board", "board:esc", ());
+                        return;
+                    }
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(on_hotkey(app));
+                })
+                .build(),
+        )
+        .manage(AppState {
+            native: Default::default(),
+            ext: Arc::new(ext::Ext::default()),
+            session: Default::default(),
+            buffer: Default::default(),
+            settings: parking_lot::RwLock::new(settings.clone()),
+            keys: Default::default(),
+            lesson_task: Default::default(),
+            capturing: AtomicBool::new(false),
+            ocr_ready: AtomicBool::new(false),
+            annot_gen: AtomicU64::new(0),
+            lessons_today: AtomicU32::new(0),
+            session_terms: Default::default(),
+            hotkey: Default::default(),
+            lasso: Default::default(),
+        })
+        .invoke_handler(tauri::generate_handler![
+            start_lesson, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheets, set_wires, hide_main_board, native_call, annotate,
+            clear_annotations, keep, get_settings, save_settings, get_models, key_status, set_key,
+            spend_status, usage_rows, benchmark, read_file, write_file, open_path, open_url,
+            open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,
+            learning_check, propose_line, append_profile_line, start_interview, test_key,
+            grow_board, island_panel, island_closed, island_collapse, island_info, lasso_done, lasso_cancel, lasso_log
+        ])
+        .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory); // menu-bar app, no Dock icon
+
+            let handle = app.handle().clone();
+            let h2 = handle.clone();
+            let native = tauri::async_runtime::block_on(async move {
+                Native::spawn(move |ev| {
+                    if ev["event"] == "lasso_ptr" {
+                        match ev["kind"].as_str() {
+                            Some("down") => ASSIST_DRAWING.store(true, Ordering::SeqCst),
+                            Some("cancel") => ASSIST_DRAWING.store(false, Ordering::SeqCst),
+                            Some("up") => {
+                                // A real circle calls lasso_done right away (which marks
+                                // "capturing"); a tap doesn't, so stop waiting for one.
+                                let h4 = h2.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(700)).await;
+                                    if !h4.state::<AppState>().capturing.load(Ordering::SeqCst) {
+                                        ASSIST_DRAWING.store(false, Ordering::SeqCst);
+                                    }
+                                });
+                            }
+                            _ => {}
+                        }
+                        let st = h2.state::<AppState>();
+                        let label = st.lasso.lock().as_ref().map(|(_, l)| l.clone());
+                        if let Some(l) = label {
+                            let _ = h2.emit_to(l.as_str(), "lasso:ptr", ev);
+                        }
+                    } else if ev["event"] == "chord" {
+                        // Control + Option: circle (lasso) or explain the selected text, per the switch.
+                        let h3 = h2.clone();
+                        let (enabled, text_mode) = {
+                            let st = h3.state::<AppState>();
+                            let set = st.settings.read();
+                            (set.lasso, set.capture_mode == "text")
+                        };
+                        if !enabled {
+                        } else if text_mode {
+                            tauri::async_runtime::spawn(on_hotkey(h3));
+                        } else {
+                            tauri::async_runtime::spawn(async move { start_lasso(h3).await });
+                        }
+                    } else if ev["event"] == "listen_partial" {
+                        let mine = ev["sid"].as_str() == Some(LISTEN_SID.lock().as_str());
+                        if mine && ev["text"].as_str().is_some_and(|t| !is_filler(t)) {
+                            ASSIST_HEARD.store(true, Ordering::SeqCst);
+                        }
+                        let _ = h2.emit("native", ev);
+                    } else if ev["event"] == "listen_end" {
+                        let mine = ev["sid"].as_str() == Some(LISTEN_SID.lock().as_str());
+                        if let Some(tx) = if mine { LISTEN_TX.lock().take() } else { None } {
+                            let _ = tx.send((ev["text"].as_str().unwrap_or("").to_string(), ev["reason"].as_str().unwrap_or("").to_string()));
+                        }
+                        let _ = h2.emit("native", ev);
+                    } else if ev["event"] == "scroll" {
+                        let h3 = h2.clone();
+                        tauri::async_runtime::spawn(async move { clear_annotations_inner(&h3).await });
+                    } else {
+                        let _ = h2.emit("native", ev);
+                    }
+                })
+            })?;
+            let state = handle.state::<AppState>();
+            let _ = state.native.set(native.clone());
+            voicewords::push(&state, "");
+            // Load the natural voice in the background so the first lesson doesn't wait for it.
+            if tts::resolve(&state.settings.read().voice).is_some() {
+                tts::warm(&native);
+            }
+            let ext = state.ext.clone();
+            tauri::async_runtime::block_on(async move { ext.start() });
+
+            create_windows(&handle)?;
+            if let Err(e) = island::create(&handle, make_floating) {
+                eprintln!("[maven] notch island unavailable: {e}");
+            }
+
+            if let Err(e) = register_hotkey(&handle, &settings.hotkey) {
+                eprintln!("[maven] {e}; falling back to Ctrl+Alt+Space");
+                let _ = register_hotkey(&handle, "Control+Alt+Space");
+            }
+
+            // Tray / menu bar.
+            let hk = settings.hotkey.replace("Alt", "⌥").replace("Control", "⌃").replace("Shift", "⇧").replace("Super", "⌘").replace("+", "");
+            let explain = MenuItem::with_id(app, "about", format!("Maven: Control + Option to circle, {hk} for selected text"), false, None::<&str>)?;
+            let spend = MenuItem::with_id(app, "spend", format!("This month: ${:.2} of ${:.2}", store::month_spend(), settings.monthly_cap), false, None::<&str>)?;
+            let settings_i = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+            let interview = MenuItem::with_id(app, "interview", "Run onboarding interview", true, None::<&str>)?;
+            let folder = MenuItem::with_id(app, "folder", "Open ~/Maven folder", true, None::<&str>)?;
+            let perms = MenuItem::with_id(app, "perms", "Check permissions…", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit Maven", true, Some("CmdOrCtrl+Q"))?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let menu = Menu::with_items(app, &[&explain, &spend, &sep, &settings_i, &interview, &perms, &folder, &sep2, &quit])?;
+            let spend_item = spend.clone();
+            TrayIconBuilder::with_id("maven")
+                .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+                .icon_as_template(true)
+                .tooltip("Maven")
+                .menu(&menu)
+                .on_menu_event(move |app, ev| match ev.id().as_ref() {
+                    "settings" => open_settings(app, None),
+                    "perms" => open_settings(app, Some("setup")),
+                    "interview" => start_interview(app.clone()),
+                    "folder" => {
+                        let _ = std::process::Command::new("open").arg(store::root()).spawn();
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+
+            // Background chores: keep the provider connection warm, refresh the
+            // spend line, forget reading buffers after 30 minutes away.
+            let h = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut tick: u64 = 0;
+                loop {
+                    let state = h.state::<AppState>();
+                    lesson::prune_buffer(&state);
+                    let cap = state.settings.read().monthly_cap;
+                    let _ = spend_item.set_text(format!("This month: ${:.2} of ${:.2}", store::month_spend(), cap));
+                    if tick % 4 == 0 {
+                        let cfg = store::load_models();
+                        let quick = state.settings.read().routing.quick.clone();
+                        if let Some(m) = cfg.models.get(&quick) {
+                            if let Some(k) = state.key(&m.provider) {
+                                llm::warm(&cfg, &m.provider, &k).await;
+                            }
+                        }
+                    }
+                    tick += 1;
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+            });
+
+            // First launch: open setup (keys, permissions) and the interview.
+            if !settings.onboarded {
+                open_settings(&handle, Some("setup"));
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Maven")
+        .run(|_app, event| {
+            // Menu-bar app: closing Settings must not quit MAVEN.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
+}
+
+#[cfg(test)]
+mod assist_tests {
+    use super::is_filler;
+
+    #[test]
+    fn filler_is_not_a_question() {
+        for f in ["", "um", "Uh...", "hmm okay", "Thank you.", "hey Maven", "never mind"] {
+            assert!(is_filler(f), "{f:?} should be ignored");
+        }
+        for q in ["photosynthesis?", "what is CSRF", "explain this", "how does HTTPS work"] {
+            assert!(!is_filler(q), "{q:?} is a real question");
+        }
+    }
+}
+
+#[cfg(test)]
+mod visualize_tests {
+    use super::visualize_request;
+
+    #[test]
+    fn spots_visualize_requests() {
+        assert_eq!(visualize_request("Visualize how TLS works").as_deref(), Some("how TLS works"));
+        assert_eq!(visualize_request("visualise the OSI model").as_deref(), Some("the OSI model"));
+        assert_eq!(visualize_request("draw a CSRF attack").as_deref(), Some("a CSRF attack"));
+        assert_eq!(visualize_request("Show me this.").as_deref(), Some("this."));
+        assert_eq!(visualize_request("visualize").as_deref(), Some(""));
+        assert_eq!(visualize_request("what is drawing in CSS"), None);
+        assert_eq!(visualize_request("drawbacks of JWT"), None);
+    }
+}

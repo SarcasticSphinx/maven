@@ -1,0 +1,700 @@
+//! Reading context, prompt assembly, routing + budget guard, and lesson streaming.
+
+use crate::llm::{self, part, Msg, ObjectScanner, Req};
+use crate::store::{self, ModelDef};
+use crate::AppState;
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+
+const BROWSERS: &[&str] = &[
+    "com.google.Chrome",
+    "com.google.Chrome.canary",
+    "company.thebrowser.Browser",
+    "com.brave.Browser",
+    "com.microsoft.edgemac",
+    "com.vivaldi.Vivaldi",
+    "org.chromium.Chromium",
+];
+const FIREFOXES: &[&str] = &[
+    "org.mozilla.firefox",
+    "org.mozilla.firefoxdeveloperedition",
+    "org.mozilla.nightly",
+    "org.mozilla.librewolf",
+    "app.zen-browser.zen",
+    "net.waterfox.waterfox",
+    "org.torproject.torbrowser",
+];
+
+/// Which extension build serves this app, if it is a supported browser.
+fn browser_family(bundle_id: &str) -> Option<crate::ext::Family> {
+    if BROWSERS.contains(&bundle_id) {
+        Some(crate::ext::CHROMIUM)
+    } else if FIREFOXES.contains(&bundle_id) {
+        Some(crate::ext::FIREFOX)
+    } else {
+        None
+    }
+}
+const DOC_WORD_CAP: usize = 6000;
+/// The visible screen text for the lesson being built (see run_lesson).
+static SCREEN: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+// ---------------------------------------------------------------- reading context
+
+#[derive(Clone, Serialize, Debug, Default)]
+pub struct ReadingCtx {
+    pub source: String, // browser | pdf | accessibility | ocr | none
+    pub doc_key: String,
+    pub title: String,
+    pub location: String,
+    pub app: String,
+    pub bundle_id: String,
+    pub pid: i64,
+    pub section: String,
+    pub selection: String,
+    pub before: String,
+    pub after: String,
+    #[serde(skip)]
+    pub earlier: String,
+    /// A circled screen region (media type, base64), sent to the model as an image.
+    #[serde(skip)]
+    pub image: Option<(String, String)>,
+}
+
+pub struct BufEntry {
+    pub document: String,
+    pub summary: Option<String>,
+    pub summarizing: bool,
+    pub last_used: Instant,
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn last_words(s: &str, n: usize) -> String {
+    let w: Vec<&str> = s.split_whitespace().collect();
+    w[w.len().saturating_sub(n)..].join(" ")
+}
+fn first_words(s: &str, n: usize) -> String {
+    s.split_whitespace().take(n).collect::<Vec<_>>().join(" ")
+}
+
+/// Locate the selection in a body of text (whitespace- and case-insensitive).
+fn split_around(text: &str, selection: &str) -> Option<(String, String)> {
+    let flat = squash(text);
+    let needle = squash(selection);
+    if needle.is_empty() {
+        return None;
+    }
+    let lower = flat.to_lowercase();
+    let probe: String = needle.to_lowercase().chars().take(120).collect();
+    let at = lower.find(&probe)?;
+    // `to_lowercase` can change byte lengths for some scripts; fall back safely.
+    if lower.len() != flat.len() {
+        return None;
+    }
+    let end = (at + needle.len()).min(flat.len());
+    if !flat.is_char_boundary(at) || !flat.is_char_boundary(end) {
+        return None;
+    }
+    Some((flat[..at].to_string(), flat[end..].to_string()))
+}
+
+pub async fn build_context(state: &AppState, cap: &Value) -> ReadingCtx {
+    let app = &cap["app"];
+    let mut ctx = ReadingCtx {
+        source: "none".into(),
+        selection: cap["selection"].as_str().unwrap_or("").trim().to_string(),
+        title: cap["windowTitle"].as_str().unwrap_or("").to_string(),
+        app: app["name"].as_str().unwrap_or("").to_string(),
+        bundle_id: app["bundleId"].as_str().unwrap_or("").to_string(),
+        pid: app["pid"].as_i64().unwrap_or(0),
+        section: "unknown".into(),
+        ..Default::default()
+    };
+    let native = state.native();
+    let mut document = String::new();
+
+    // 1) Chromium browsers with the MAVEN extension connected.
+    let fam = browser_family(&ctx.bundle_id).filter(|f| state.ext.connected_to(f));
+    if let Some(fam) = fam {
+        if let Ok(v) = state.ext.request_to(fam, "context", json!({"selection": ctx.selection}), 900).await {
+            if v["text"].as_str().map(|t| t.len() > 40).unwrap_or(false) {
+                ctx.source = "browser".into();
+                ctx.title = v["title"].as_str().unwrap_or(&ctx.title).to_string();
+                ctx.location = v["url"].as_str().unwrap_or("").to_string();
+                ctx.section = v["heading"].as_str().filter(|s| !s.is_empty()).unwrap_or("unknown").to_string();
+                document = v["text"].as_str().unwrap_or("").to_string();
+                ctx.before = v["before"].as_str().unwrap_or("").to_string();
+                ctx.after = v["after"].as_str().unwrap_or("").to_string();
+                if ctx.selection.is_empty() {
+                    ctx.selection = v["selection"].as_str().unwrap_or("").to_string();
+                }
+            }
+        }
+    }
+
+    // 2) PDFs: file path from the Accessibility API, text from PDFKit.
+    if ctx.source == "none" {
+        if let Some(doc) = cap["document"].as_str().filter(|d| d.to_lowercase().ends_with(".pdf")) {
+            if let Ok(v) = native.call("pdf", json!({"path": doc, "selection": ctx.selection}), 4000).await {
+                if v.get("error").is_none() {
+                    ctx.source = "pdf".into();
+                    ctx.title = v["title"].as_str().unwrap_or(&ctx.title).to_string();
+                    let page = v["pageIndex"].as_i64().unwrap_or(0) + 1;
+                    ctx.location = format!("{} (page {} of {})", doc.trim_start_matches("file://"), page, v["pages"]);
+                    ctx.section = format!("page {page}");
+                    ctx.before = v["before"].as_str().unwrap_or("").to_string();
+                    ctx.after = v["after"].as_str().unwrap_or("").to_string();
+                    ctx.earlier = v["earlier"].as_str().unwrap_or("").to_string();
+                    document = format!("{} [[SELECTION]] {}", last_words(&ctx.before, 1500), first_words(&ctx.after, 400));
+                    ctx.doc_key = format!("pdf:{doc}:{page}");
+                }
+            }
+        }
+    }
+
+    // 3) Native text views: the focused element's full value.
+    if ctx.source == "none" {
+        if let Some(full) = cap["fullText"].as_str() {
+            let start = cap["selStart"].as_i64();
+            let len = cap["selLength"].as_i64().unwrap_or(0);
+            let utf16: Vec<u16> = full.encode_utf16().collect();
+            let (before, after) = match start {
+                Some(s) if s >= 0 && (s + len) as usize <= utf16.len() && len > 0 => (
+                    String::from_utf16_lossy(&utf16[..s as usize]),
+                    String::from_utf16_lossy(&utf16[(s + len) as usize..]),
+                ),
+                _ => split_around(full, &ctx.selection).unwrap_or_default(),
+            };
+            if !before.is_empty() || !after.is_empty() {
+                ctx.source = "accessibility".into();
+                ctx.before = before;
+                ctx.after = after;
+                document = full.to_string();
+            }
+        }
+    }
+
+    // 4) Anything else: OCR the active window (Apple Vision, local).
+    if ctx.source == "none" && ctx.pid > 0 {
+        if let Ok(v) = native.call("ocr", json!({"pid": ctx.pid}), 6000).await {
+            let text = v["text"].as_str().unwrap_or("").to_string();
+            if !text.is_empty() {
+                ctx.source = "ocr".into();
+                let (b, a) = split_around(&text, &ctx.selection).unwrap_or((text.clone(), String::new()));
+                ctx.before = b;
+                ctx.after = a;
+                document = text;
+                state.ocr_ready.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    if ctx.doc_key.is_empty() {
+        let base = if ctx.location.is_empty() { format!("{}|{}", ctx.app, ctx.title) } else { ctx.location.clone() };
+        ctx.doc_key = if ctx.source == "ocr" { format!("{base}|{}", document.len()) } else { base };
+    }
+
+    // Reading buffer: the first lookup in a document fixes its text, so block A
+    // stays byte-identical (and cache-hits) for every later lookup in it.
+    let mut buf = state.buffer.lock();
+    let entry = buf.entry(ctx.doc_key.clone()).or_insert_with(|| {
+        let words: Vec<&str> = document.split_whitespace().collect();
+        let doc = if words.len() <= DOC_WORD_CAP {
+            document.clone()
+        } else {
+            let pos = squash(&ctx.before).split_whitespace().count();
+            let start = pos.saturating_sub(DOC_WORD_CAP - 1500).min(words.len().saturating_sub(DOC_WORD_CAP));
+            words[start..(start + DOC_WORD_CAP).min(words.len())].join(" ")
+        };
+        BufEntry { document: doc, summary: None, summarizing: false, last_used: Instant::now() }
+    });
+    entry.last_used = Instant::now();
+    ctx
+}
+
+pub fn prune_buffer(state: &AppState) {
+    state.buffer.lock().retain(|_, e| e.last_used.elapsed() < Duration::from_secs(30 * 60));
+}
+
+// ---------------------------------------------------------------- routing + budget
+
+pub struct Route {
+    pub key_name: String,
+    pub model: ModelDef,
+    pub api_key: String,
+    pub note: Option<String>,
+}
+
+pub fn route(state: &AppState, mode: &str) -> Result<Route> {
+    let settings = state.settings.read().clone();
+    let cfg = store::load_models();
+    let cap = settings.monthly_cap;
+    let spent = store::month_spend();
+    if cap > 0.0 && spent >= cap {
+        return Err(anyhow!(
+            "Monthly cap reached (${:.2} of ${:.2}). Maven is paused — raise the cap in Settings or wait for next month.",
+            spent, cap
+        ));
+    }
+    let r = &settings.routing;
+    let wanted = match mode {
+        "deeper" => &r.deeper,
+        "expert" => &r.expert,
+        "question" => &r.question,
+        "utility" | "summary" => &r.utility,
+        // Visualize gets the stronger model only while the month's budget has
+        // room (under 60% spent); after that it uses the everyday model, so a
+        // few big pictures can never eat the whole budget.
+        "visualize" if cap <= 0.0 || spent < 0.6 * cap => &r.visualize,
+        _ => &r.quick,
+    }
+    .clone();
+
+    let keyed: Vec<(String, ModelDef)> = cfg
+        .models
+        .iter()
+        .filter(|(_, m)| state.key(&m.provider).is_some())
+        .map(|(k, m)| (k.clone(), m.clone()))
+        .collect();
+    if keyed.is_empty() {
+        return Err(anyhow!("No API key yet. Open Maven Settings → Keys and add an OpenRouter or Anthropic (or Groq/Gemini) key."));
+    }
+    let cheapest = || {
+        keyed
+            .iter()
+            .min_by(|a, b| {
+                let pa = if settings.gemini_free_tier && a.1.free_tier { 0.0 } else { a.1.output + a.1.input };
+                let pb = if settings.gemini_free_tier && b.1.free_tier { 0.0 } else { b.1.output + b.1.input };
+                pa.partial_cmp(&pb).unwrap()
+            })
+            .cloned()
+            .unwrap()
+    };
+
+    let (key_name, model, note) = if cap > 0.0 && spent >= 0.9 * cap {
+        let (k, m) = cheapest();
+        (k, m, Some(format!("Budget guard: ${spent:.2} of ${cap:.2} spent, using the cheapest model.")))
+    } else if let Some((k, m)) = keyed.iter().find(|(k, _)| *k == wanted) {
+        (k.clone(), m.clone(), None)
+    } else if let Some((k, m)) = keyed.iter().find(|(_, m)| m.same_as.as_deref() == Some(wanted.as_str())) {
+        // Same model through another provider (e.g. Haiku via OpenRouter): no note needed.
+        (k.clone(), m.clone(), None)
+    } else {
+        let (k, m) = cheapest();
+        let note = Some(format!("No key for the model routed to {mode}; using {} instead.", m.label));
+        (k, m, note)
+    };
+    let api_key = state.key(&model.provider).unwrap();
+    Ok(Route { key_name, model, api_key, note })
+}
+
+// ---------------------------------------------------------------- prompts
+
+fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
+    let mut s = template.to_string();
+    for (k, v) in pairs {
+        s = s.replace(&format!("{{{k}}}"), v);
+    }
+    s
+}
+
+pub fn system_parts() -> Vec<llm::Part> {
+    let me = store::read("me.md");
+    let me = if me.trim().is_empty() { store::sample_profile().to_string() } else { me };
+    vec![
+        part(store::read("prompts/core.txt"), false),
+        part(format!("LEARNER PROFILE (me.md)\n{me}"), false),
+        part(format!("EXAMPLES OF LESSONS THIS LEARNER LOVED (match tone and length)\n{}", store::read("examples.md")), true),
+    ]
+}
+
+pub fn block_a(state: &AppState, ctx: &ReadingCtx) -> String {
+    let buf = state.buffer.lock();
+    let (document, summary) = buf
+        .get(&ctx.doc_key)
+        .map(|e| (e.document.clone(), e.summary.clone()))
+        .unwrap_or_default();
+    let document = if document.trim().is_empty() { "(no surrounding text could be read)".into() } else { document };
+    fill(
+        &store::read("prompts/block_a.txt"),
+        &[
+            ("title", if ctx.title.is_empty() { "unknown" } else { &ctx.title }),
+            ("location", if ctx.location.is_empty() { "-" } else { &ctx.location }),
+            ("app", &ctx.app),
+            ("section", &ctx.section),
+            ("summary", summary.as_deref().unwrap_or("none")),
+            ("document", &document),
+        ],
+    )
+}
+
+pub fn block_b(ctx: &ReadingCtx, mode: &str, selection: &str, board: &str, question: &str, where_text: Option<&str>) -> String {
+    let related = store::related_terms(selection, &ctx.title);
+    let related = if related.is_empty() {
+        "none".to_string()
+    } else {
+        related
+            .iter()
+            .map(|k| format!("- {} (kept {}): {}", k.term, k.date, k.summary))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (before, after) = match where_text {
+        Some(w) => (w.to_string(), String::new()),
+        None => (last_words(&ctx.before, 80), first_words(&ctx.after, 40)),
+    };
+    fill(
+        &store::read("prompts/block_b.txt"),
+        &[
+            ("mode", &mode.to_uppercase()),
+            ("board", if board.trim().is_empty() { "empty" } else { board }),
+            ("question", if question.trim().is_empty() { "none" } else { question }),
+            ("related", &related),
+            ("screen", &{
+                let sc = SCREEN.lock().clone();
+                if sc.trim().is_empty() { "(couldn't read the screen: don't mark it, mark the board instead)".to_string() } else { sc }
+            }),
+            ("recent", &{
+                // Skip the newest entry: it is this lesson itself.
+                let all = store::recent(13);
+                let r = all.rsplit_once('\n').map(|(a, _)| a.to_string()).unwrap_or_default();
+                if r.is_empty() { "none yet".to_string() } else { r }
+            }),
+            ("before", &before),
+            ("after", &after),
+            ("selection", selection),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------- lesson
+
+#[derive(Deserialize, Debug, Default)]
+pub struct Prior {
+    pub selection: String,
+    pub script: String,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct LessonArgs {
+    pub mode: String,
+    pub selection: Option<String>,
+    pub question: Option<String>,
+    pub board: Option<String>,
+    pub prior: Option<Prior>,
+    /// Drill-down: text of the parent lesson the new term was picked from.
+    pub where_text: Option<String>,
+    /// What the learner said right after selecting (which part they want).
+    pub focus: Option<String>,
+}
+
+pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
+    let state = app.state::<AppState>();
+    let started = Instant::now();
+    let Some(session) = state.session.lock().clone() else {
+        let _ = app.emit("lesson:done", json!({"id": id, "error": "Select some text and press the hotkey first."}));
+        return;
+    };
+    let mode = if args.mode.is_empty() { "quick".to_string() } else { args.mode.clone() };
+    let selection = args.selection.clone().unwrap_or_else(|| session.selection.clone());
+    // Remember what was asked. The prompt lists the entries before this one.
+    if mode == "question" {
+        store::log_recent("question", &session.title, args.question.as_deref().unwrap_or(""));
+    } else if mode == "ask" {
+        store::log_recent("question", &session.title, args.focus.as_deref().unwrap_or(""));
+    } else {
+        let focus = args.focus.as_deref().filter(|f| !f.trim().is_empty()).map(|f| format!(" — they said: {f}")).unwrap_or_default();
+        store::log_recent(&mode, &session.title, &format!("{}{focus}", selection.chars().take(110).collect::<String>()));
+    }
+
+    let route = match route(&state, &mode) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = app.emit("lesson:done", json!({"id": id, "error": e.to_string()}));
+            return;
+        }
+    };
+    let cfg = store::load_models();
+    // Lessons were being cut off mid-step at the old limits (a quick lesson with
+    // board + screen marks needs ~1.5-2k tokens), so never go below these floors.
+    let floor = match mode.as_str() {
+        // Richer boards (plan line, sequences, code, 3D scenes) need room.
+        "quick" | "ask" => 3600,
+        "question" => 2800,
+        "deeper" | "expert" | "visualize" => 6000,
+        _ => 800,
+    };
+    let max_tokens = (*cfg.max_tokens.get(&mode).unwrap_or(&500)).max(floor);
+
+    // What is visible on screen right now (OCR), so screen marks quote only
+    // words that are really there. Wait briefly for the screen read.
+    let mut screen = String::new();
+    if let Some(native) = state.native.get().cloned() {
+        for _ in 0..15 {
+            if state.ocr_ready.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        for _ in 0..6 {
+            screen = native.call("screenText", json!({"limit": 3500}), 800).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+            if !screen.trim().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    *SCREEN.lock() = screen;
+    let a = block_a(&state, &session);
+    let board = args.board.clone().unwrap_or_default();
+    let messages = if mode == "question" {
+        let prior = args.prior.unwrap_or_default();
+        let b0 = block_b(&session, "quick", &prior.selection, "empty", "", None);
+        let bq = block_b(&session, "question", &prior.selection, &board, args.question.as_deref().unwrap_or(""), None);
+        let mut first = vec![part(a, true)];
+        if let Some((mime, data)) = &session.image {
+            first.push(llm::image_part(mime, data));
+        }
+        first.push(part(b0, false));
+        vec![
+            Msg { role: "user", parts: first },
+            Msg { role: "assistant", parts: vec![part(if prior.script.trim().is_empty() { "{}".into() } else { prior.script }, false)] },
+            Msg { role: "user", parts: vec![part(bq, false)] },
+        ]
+    } else {
+        let b = block_b(&session, &mode, &selection, &board, args.focus.as_deref().unwrap_or(""), args.where_text.as_deref());
+        let mut parts = vec![part(a, true)];
+        if let Some((mime, data)) = &session.image {
+            parts.push(llm::image_part(mime, data));
+        }
+        parts.push(part(b, false));
+        vec![Msg { role: "user", parts }]
+    };
+    let req = Req { system: system_parts(), messages, max_tokens };
+
+    let _ = app.emit(
+        "lesson:start",
+        json!({"id": id, "mode": mode, "selection": selection, "focus": args.focus, "model": route.model.label, "note": route.note,
+               "source": session.source, "title": session.title, "location": session.location}),
+    );
+
+    let mut scanner = ObjectScanner::default();
+    let mut ttft: Option<u128> = None;
+    let mut index = 0usize;
+    let app2 = app.clone();
+    let id2 = id.clone();
+    let mut raw = String::new();
+    let result = llm::stream(&cfg, &route.model, &route.api_key, &req, |t| {
+        raw.push_str(t);
+        for obj in scanner.push(t) {
+            for step in lesson_steps(obj) {
+                if ttft.is_none() {
+                    ttft = Some(started.elapsed().as_millis());
+                }
+                let _ = app2.emit("lesson:step", json!({"id": id2, "index": index, "step": step}));
+                index += 1;
+            }
+        }
+    })
+    .await;
+    // Keep the model's raw reply of the last lesson, to see what went wrong if one fails.
+    let _ = std::fs::create_dir_all(store::path("logs"));
+    let _ = std::fs::write(store::path("logs/last-lesson.txt"), format!("model: {}\nmode: {mode}\n\n{raw}", route.model.label));
+    // The model answered in plain sentences instead of JSON lines: still teach
+    // it out loud, a couple of sentences per step, instead of showing an error.
+    if index == 0 && result.is_ok() {
+        for say in prose_steps(&raw) {
+            ttft.get_or_insert(started.elapsed().as_millis());
+            let _ = app.emit("lesson:step", json!({"id": id, "index": index, "step": {"say": say}}));
+            index += 1;
+        }
+    }
+
+    let total = started.elapsed().as_millis() as u64;
+    match result {
+        Ok(usage) => {
+            let free = state.settings.read().gemini_free_tier;
+            let c = llm::cost(&route.model, &usage, free);
+            store::log_usage(&store::UsageRow {
+                ts: chrono::Utc::now().to_rfc3339(),
+                mode: mode.clone(),
+                model: route.key_name.clone(),
+                input: usage.input,
+                output: usage.output,
+                cache_read: usage.cache_read,
+                cache_write: usage.cache_write,
+                cost: c,
+                ttft_ms: ttft.unwrap_or(0) as u64,
+                total_ms: total,
+            });
+            let _ = app.emit(
+                "lesson:done",
+                json!({"id": id, "cost": c, "ttft_ms": ttft, "total_ms": total, "usage": usage,
+                       "steps": index, "spend": store::month_spend(), "cap": state.settings.read().monthly_cap,
+                       "error": if index == 0 { Some("The model answered, but not in the lesson format. Try again or switch model.") } else { None }}),
+            );
+            state.lessons_today.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            state.session_terms.lock().push(selection.chars().take(60).collect());
+        }
+        Err(e) => {
+            let _ = app.emit("lesson:done", json!({"id": id, "error": e.to_string()}));
+        }
+    }
+
+    // Long PDFs: write the earlier-pages summary once per document, in the background.
+    maybe_summarize(app.clone(), session.doc_key.clone(), session.earlier.clone());
+}
+
+/// One parsed JSON object from the model -> the lesson steps in it.
+/// Accepts the documented `{"say","board","screen"}` lines, steps that only
+/// mark the screen, `speech`/`text`/`narration` instead of `say`, and models
+/// that wrap everything in one object such as `{"steps":[...]}`.
+fn lesson_steps(obj: Value) -> Vec<Value> {
+    let Value::Object(mut m) = obj else { return vec![] };
+    if !m.contains_key("say") {
+        for alias in ["speech", "speak", "narration", "text", "spoken"] {
+            if let Some(v) = m.get(alias).filter(|v| v.is_string()).cloned() {
+                m.insert("say".into(), v);
+                break;
+            }
+        }
+    }
+    let is_step = m.get("say").and_then(Value::as_str).is_some()
+        || m.get("board").is_some_and(Value::is_array)
+        || m.get("screen").is_some_and(Value::is_array);
+    if is_step {
+        return vec![Value::Object(m)];
+    }
+    // A wrapper: take the first array of objects inside it.
+    for v in m.values() {
+        if let Some(arr) = v.as_array() {
+            if arr.iter().any(Value::is_object) {
+                return arr.iter().cloned().flat_map(lesson_steps).collect();
+            }
+        }
+    }
+    vec![]
+}
+
+/// Plain-prose fallback: strip code fences and markdown, group sentences in twos.
+fn prose_steps(raw: &str) -> Vec<String> {
+    let text: String = raw
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("```"))
+        .map(|l| l.trim().trim_start_matches(['#', '*', '-', '>']).trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('{') && !l.starts_with('['))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("**", "");
+    let mut out = vec![];
+    let mut cur = String::new();
+    let mut n = 0;
+    for part in text.split_inclusive(['.', '?', '!']) {
+        cur.push_str(part);
+        n += 1;
+        if n == 2 {
+            out.push(cur.trim().to_string());
+            cur.clear();
+            n = 0;
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out.into_iter().filter(|s| s.split_whitespace().count() > 1).take(14).collect()
+}
+
+fn maybe_summarize(app: AppHandle, key: String, earlier: String) {
+    if earlier.split_whitespace().count() < 300 {
+        return;
+    }
+    {
+        let state = app.state::<AppState>();
+        let mut buf = state.buffer.lock();
+        let Some(e) = buf.get_mut(&key) else { return };
+        if e.summary.is_some() || e.summarizing {
+            return;
+        }
+        e.summarizing = true;
+    }
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let text: String = earlier.split_whitespace().take(12000).collect::<Vec<_>>().join(" ");
+        let out = utility(
+            &state,
+            "summary",
+            "Summarize the earlier pages of a document a student is reading. At most 200 words, plain prose, keep defined terms and the argument's thread.",
+            &text,
+        )
+        .await;
+        let mut buf = state.buffer.lock();
+        if let Some(e) = buf.get_mut(&key) {
+            e.summarizing = false;
+            if let Ok(s) = out {
+                e.summary = Some(s.trim().to_string());
+            }
+        }
+    });
+}
+
+/// One-shot helper call on the utility model (summaries, interview, Keep metadata).
+pub async fn utility(state: &AppState, mode: &str, system: &str, user: &str) -> Result<String> {
+    let route = route(state, mode)?;
+    let cfg = store::load_models();
+    let started = Instant::now();
+    let req = Req {
+        system: vec![part(system, false)],
+        messages: vec![Msg { role: "user", parts: vec![part(user, false)] }],
+        max_tokens: *cfg.max_tokens.get("utility").unwrap_or(&400),
+    };
+    let mut out = String::new();
+    let usage = llm::stream(&cfg, &route.model, &route.api_key, &req, |t| out.push_str(t)).await?;
+    let free = state.settings.read().gemini_free_tier;
+    store::log_usage(&store::UsageRow {
+        ts: chrono::Utc::now().to_rfc3339(),
+        mode: mode.into(),
+        model: route.key_name,
+        input: usage.input,
+        output: usage.output,
+        cache_read: usage.cache_read,
+        cache_write: usage.cache_write,
+        cost: llm::cost(&route.model, &usage, free),
+        ttft_ms: 0,
+        total_ms: started.elapsed().as_millis() as u64,
+    });
+    Ok(out)
+}
+
+pub fn first_json(text: &str) -> Option<Value> {
+    ObjectScanner::default().push(text).into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_accept_wrappers_aliases_and_screen_only() {
+        assert_eq!(lesson_steps(json!({"say": "hi"})).len(), 1);
+        assert_eq!(lesson_steps(json!({"screen": [{"type": "box", "text": "x"}]})).len(), 1);
+        let s = lesson_steps(json!({"speech": "hello"}));
+        assert_eq!(s[0]["say"], "hello");
+        let w = lesson_steps(json!({"steps": [{"say": "a"}, {"say": "b", "board": []}]}));
+        assert_eq!(w.len(), 2);
+        assert!(lesson_steps(json!({"type": "box", "id": "b1"})).is_empty());
+        // The private plan line is never a step (not spoken, not drawn).
+        assert!(lesson_steps(json!({"plan": "sequence of 3 actors, then code"})).is_empty());
+    }
+
+    #[test]
+    fn prose_becomes_spoken_steps() {
+        let p = prose_steps("```\n## CSRF\nIt tricks your browser. The cookie goes along. So the bank trusts it!\n```");
+        assert_eq!(p, vec!["CSRF It tricks your browser. The cookie goes along.".to_string(), "So the bank trusts it!".to_string()]);
+    }
+}

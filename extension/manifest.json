@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "MAVEN Reader Bridge",
+  "version": "0.1.0",
+  "description": "Gives the MAVEN desktop tutor the article you're reading when you press its hotkey, and lets it highlight inside the page.",
+  "icons": { "128": "icon128.png" },
+  "permissions": ["alarms", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["Readability.js", "content.js"], "run_at": "document_idle" }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "_note": "MAVEN's single source for model names and prices (USD per 1M tokens). Prices checked 2026-11-10; edit freely.",
+  "providers": {
+    "anthropic": { "label": "Anthropic", "base": "https://api.anthropic.com" },
+    "groq":      { "label": "Groq",      "base": "https://api.groq.com/openai/v1" },
+    "gemini":    { "label": "Google Gemini", "base": "https://generativelanguage.googleapis.com/v1beta/openai" },
+    "openai":    { "label": "OpenAI (unused unless you add models)", "base": "https://api.openai.com/v1" },
+    "openrouter": { "label": "OpenRouter", "base": "https://openrouter.ai/api/v1" }
+  },
+  "models": {
+    "haiku":        { "provider": "anthropic", "id": "claude-haiku-5-5",      "label": "Claude Haiku 5.5",      "input": 0.10,  "output": 0.50,  "cache_read": 0.01, "cache_write": 0.125 },
+    "sonnet":       { "provider": "anthropic", "id": "claude-sonnet-5-5",     "label": "Claude Sonnet 5.5",     "input": 2.00,  "output": 10.00, "cache_read": 0.20, "cache_write": 2.50 },
+    "groq-20b":     { "provider": "groq",      "id": "openai/gpt-oss-20b",    "label": "Groq gpt-oss-20b",      "input": 0.075, "output": 0.30,  "extra": { "reasoning_effort": "low" } },
+    "groq-120b":    { "provider": "groq",      "id": "openai/gpt-oss-120b",   "label": "Groq gpt-oss-120b",     "input": 0.15,  "output": 0.60,  "extra": { "reasoning_effort": "low" } },
+    "flash-lite":   { "provider": "gemini",    "id": "gemini-2.5-flash-lite", "label": "Gemini 2.5 Flash-Lite", "input": 0.10,  "output": 0.40,  "free_tier": true },
+    "gemini-flash": { "provider": "gemini",    "id": "gemini-3.8-flash",      "label": "gemini-3.8-flash",      "input": 0.75,  "output": 3.75 },
+    "or-haiku":      { "provider": "openrouter", "id": "anthropic/claude-haiku-5.5",  "label": "Claude Haiku 5.5 (OpenRouter)",  "same_as": "haiku",      "cache_control": true, "input": 0.10, "output": 0.50,  "cache_read": 0.01, "cache_write": 0.125 },
+    "or-sonnet":     { "provider": "openrouter", "id": "anthropic/claude-sonnet-5.5", "label": "Claude Sonnet 5.5 (OpenRouter)", "same_as": "sonnet",     "cache_control": true, "input": 2.00, "output": 10.00, "cache_read": 0.10, "cache_write": 2.50 },
+    "or-flash-lite": { "provider": "openrouter", "id": "google/gemini-2.5-flash-lite", "label": "Gemini 2.5 Flash-Lite (OpenRouter)", "same_as": "flash-lite", "input": 0.10, "output": 0.40, "cache_read": 0.01 }
+  },
+  "max_tokens": { "quick": 1000, "question": 800, "deeper": 1500, "expert": 1200, "utility": 700 }
+}

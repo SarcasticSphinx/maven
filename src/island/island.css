@@ -1,0 +1,97 @@
+/* The notch island. Pure black so the closed state disappears into the camera notch. */
+html, body, #root { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; }
+body { font-family: "Geist Variable", -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; color: #f5f5f7; }
+
+.stage { position: absolute; inset: 0; display: flex; justify-content: center; align-items: flex-start; pointer-events: none; }
+.island {
+  position: relative; pointer-events: auto; background: #000; color: #f5f5f7;
+  border-top-left-radius: 0; border-top-right-radius: 0;
+  box-shadow: 0 0 0 0 rgba(0,0,0,0);
+  transition: box-shadow .35s ease;
+}
+.island.open { box-shadow: 0 18px 50px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.06) inset; }
+/* Concave shoulders where the island meets the top edge, like the notch itself. */
+.shoulder { position: absolute; top: 0; width: 12px; height: 12px; pointer-events: none; }
+.shoulder.left { left: -12px; background: radial-gradient(circle at 0 100%, transparent 11.5px, #000 12px); }
+.shoulder.right { right: -12px; background: radial-gradient(circle at 100% 100%, transparent 11.5px, #000 12px); }
+
+.ears { position: absolute; inset: 0 0 auto 0; display: flex; justify-content: space-between; align-items: center; padding: 0 14px; }
+.ear { width: 22px; display: grid; place-items: center; }
+.dim { color: #8e8e93; }
+
+.panel { position: absolute; left: 0; right: 0; top: 0; padding: 0 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.seg { will-change: transform, opacity, filter; }
+.grow { flex: 1; }
+
+.head { display: flex; align-items: center; gap: 10px; padding: 0 2px; }
+.head .title { display: flex; flex-direction: column; line-height: 1.15; }
+.head .title b { font-weight: 600; font-size: 13px; }
+.status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #a1a1a6; height: 16px; overflow: hidden; }
+.status .dot { width: 6px; height: 6px; border-radius: 50%; background: #30d158; display: inline-block; }
+.status .dot.busy { background: #ffb340; }
+
+.ib { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: 0; background: rgba(255,255,255,.08); color: #f5f5f7; cursor: pointer; }
+.ib:hover { background: rgba(255,255,255,.16); }
+.ib.small { width: 26px; height: 26px; }
+.ib.big { width: 40px; height: 40px; background: #f5f5f7; color: #000; }
+
+.ring { display: flex; align-items: center; gap: 6px; font: 500 12px "Geist Mono Variable", ui-monospace, monospace; color: #d1d1d6; margin-right: 4px; }
+.ring svg { transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 3.2; }
+.ring .bg { stroke: rgba(255,255,255,.12); }
+.ring .fg { stroke: #ffb340; stroke-linecap: round; }
+.ring .fg.hot { stroke: #ff453a; }
+
+.now { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 22px; background: linear-gradient(135deg, rgba(255,179,64,.16), rgba(255,255,255,.05)); }
+.now-art { width: 44px; height: 44px; border-radius: 14px; background: rgba(0,0,0,.35); display: grid; place-items: center; }
+.now-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.now-txt small { font-size: 11px; color: #ffb340; font-weight: 600; letter-spacing: .02em; }
+.now-txt span { font-size: 14px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.track { height: 4px; border-radius: 4px; background: rgba(255,255,255,.12); overflow: hidden; margin-top: 3px; }
+.track.thin { height: 3px; margin: 8px 0 2px; }
+.track .fill { height: 100%; border-radius: 4px; background: linear-gradient(90deg, #ffd27a, #ffb340); }
+.track .fill.hot { background: #ff453a; }
+
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.tile { position: relative; padding: 11px 12px 10px; border-radius: 20px; background: rgba(255,255,255,.055); min-height: 112px; display: flex; flex-direction: column; overflow: hidden; }
+.tile-top { display: flex; align-items: center; gap: 6px; color: #a1a1a6; font-size: 11.5px; font-weight: 500; }
+.value { position: relative; height: 26px; margin-top: 10px; overflow: hidden; font-size: 19px; font-weight: 620; letter-spacing: -.01em; white-space: nowrap; }
+.value span { position: absolute; left: 0; top: 0; }
+.sub { font-size: 11px; color: #8e8e93; height: 14px; }
+.ctl { margin-top: auto; display: flex; gap: 6px; justify-content: flex-end; }
+
+.toggles { display: flex; align-items: center; gap: 6px; }
+.tog { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 8px 0 11px; border-radius: 17px; border: 0; background: rgba(255,255,255,.055); color: #d1d1d6; font: inherit; font-size: 12px; cursor: pointer; }
+.tog:hover { background: rgba(255,255,255,.1); }
+.tog.on { color: #fff; }
+.sw { width: 28px; height: 17px; border-radius: 10px; background: rgba(255,255,255,.18); display: flex; align-items: center; padding: 2px; transition: background .25s; }
+.tog.on .sw { background: #30d158; justify-content: flex-end; }
+.knob { width: 13px; height: 13px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); display: block; }
+.chip-btn { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 17px; border: 0; background: rgba(255,255,255,.055); color: #d1d1d6; font: inherit; font-size: 12px; cursor: pointer; }
+.chip-btn:hover { background: rgba(255,255,255,.12); color: #fff; }
+
+.bars { display: flex; align-items: center; gap: 2px; height: 14px; }
+.bars i { width: 2.5px; border-radius: 2px; background: #ffb340; display: block; }
+.bars.big { gap: 3px; height: 22px; }
+.bars.big i { width: 3.5px; }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid rgba(255,255,255,.18); border-top-color: #ffb340; }
+
+.cap-label { font-size: 11.5px; color: #8e8e93; margin: 0 2px 0 4px; }
+.segmented { position: relative; display: inline-flex; gap: 2px; padding: 3px; border-radius: 17px; background: rgba(255,255,255,.055); }
+.segmented button { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 0; border-radius: 14px; background: transparent; color: #a1a1a6; font: inherit; font-size: 12px; cursor: pointer; }
+.segmented button > svg, .segmented button > span:not(.seg-pill) { position: relative; z-index: 1; }
+.segmented button.on { color: #000; }
+.seg-pill { position: absolute; inset: 0; border-radius: 14px; background: #f5f5f7; z-index: 0; }
+
+/* Live activity under the notch: listening / thinking / speaking. */
+.activity { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 22px 12px; display: flex; align-items: center; }
+.act-row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+.act-icon { width: 34px; height: 34px; flex-shrink: 0; display: grid; place-items: center; color: #ffb340; }
+.act-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.act-txt b { font-weight: 560; font-size: 13.5px; color: #f5f5f7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.act-txt small { font-size: 11.5px; color: #8e8e93; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.orb-sm { position: relative; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: #d97757; color: #fff; }
+.orb-sm > svg { position: relative; z-index: 1; }
+.orb-sm-halo { position: absolute; inset: 0; border-radius: 50%; background: #d97757; }
+.act-txt b.two { white-space: normal; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; font-size: 13px; line-height: 1.35; font-weight: 500; }

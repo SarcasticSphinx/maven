@@ -1,0 +1,157 @@
+// Dev-only: fakes the Tauri bridge so the board can be previewed in a normal
+// browser (pnpm dev → http://localhost:1420/preview.html). Plays the spec's
+// "race condition" sample lesson with timed fake speech events.
+type Handler = (e: { event: string; payload: unknown }) => void;
+const callbacks = new Map<number, Handler>();
+const listeners = new Map<string, number[]>();
+let nextId = 1;
+
+const emit = (event: string, payload: unknown) =>
+  (listeners.get(event) ?? []).forEach((id) => callbacks.get(id)?.({ event, payload }));
+
+const settings = {
+  hotkey: "Alt+Space", voice: "", speed: 1, quiet: false, pronunciations: {}, monthly_cap: 5, notes_dir: "",
+  denylist: [], routing: { quick: "or-haiku", question: "or-haiku", deeper: "haiku", expert: "sonnet", utility: "haiku", visualize: "sonnet" },
+  annotations: true, theme: new URLSearchParams(location.search).get("theme") ?? "auto", gemini_free_tier: false,
+  onboarded: true, last_learning_question: "", launch_at_login: false, lasso: true, capture_mode: "lasso", listen: true, voice_input: true, barge_in: true, cursor_color: "#F24822",
+};
+
+let speechQueue: string[] = [];
+let speaking = false;
+function pump() {
+  if (speaking || !speechQueue.length) return;
+  speaking = true;
+  const uid = speechQueue.shift()!;
+  emit("native", { event: "speech_start", uid });
+  setTimeout(() => {
+    emit("native", { event: "speech_end", uid });
+    speaking = false;
+    pump();
+  }, 1400);
+}
+
+(window as any).__mavenEmitEvent = emit;
+(window as any).__TAURI_INTERNALS__ = {
+  metadata: { currentWindow: { label: "overlay-0" }, currentWebview: { windowLabel: "overlay-0", label: "overlay-0" } },
+  transformCallback(cb: Handler) {
+    const id = nextId++;
+    callbacks.set(id, cb);
+    return id;
+  },
+  unregisterCallback(id: number) { callbacks.delete(id); },
+  async invoke(cmd: string, args: any) {
+    if (cmd === "plugin:event|listen") {
+      listeners.set(args.event, [...(listeners.get(args.event) ?? []), args.handler]);
+      return args.handler;
+    }
+    if (cmd === "plugin:event|unlisten") return;
+    if (cmd === "plugin:event|emit") { emit(args.event, args.payload); return; }
+    if (cmd === "plugin:event|emit_to") { emit(args.event, args.payload); return; }
+    if (cmd === "plugin:window|outer_position") return { x: 0, y: 0 };
+    if (cmd === "plugin:window|scale_factor") return 1;
+    if (cmd === "lasso_done") { (window as any).__lastLasso = args; (window as any).onLassoDone?.(args); return null; }
+    if (cmd === "lasso_cancel") { (window as any).__lassoCancelled = true; return null; }
+    if (cmd === "usage_rows") return [];
+    if (cmd === "read_file") return "";
+    if (cmd === "ext_status") return true;
+    if (cmd === "island_info") return { has_notch: true, width: 208, height: 37.5 };
+    if (cmd === "spend_status") return { spend: 0.42, cap: 5, downgrade: false, stopped: false };
+    if (cmd === "key_status") return { openrouter: true };
+    if (cmd === "get_models") return { providers: {}, max_tokens: {}, models: {
+      "or-haiku": { provider: "openrouter", id: "x", label: "Claude Haiku 5.5 (OpenRouter)", input: 0.1, output: 0.5 },
+      "or-sonnet": { provider: "openrouter", id: "y", label: "Claude Sonnet 5.5 (OpenRouter)", input: 2, output: 10 },
+      "or-flash-lite": { provider: "openrouter", id: "z", label: "Gemini 2.5 Flash-Lite (OpenRouter)", input: 0.1, output: 0.4 } } };
+    if (cmd === "save_settings") { Object.assign(settings, args.settings); emit("settings:changed", { ...settings }); return null; }
+    if (cmd === "grow_board") {
+      const f = document.querySelector<HTMLElement>(".board-frame");
+      if (f) { f.style.width = `${Math.min(innerWidth - 120, Math.max(f.offsetWidth, args.width))}px`; f.style.height = `${Math.min(innerHeight - 100, Math.max(f.offsetHeight, args.height))}px`; }
+      return null;
+    }
+    if (cmd === "get_settings") return settings;
+    if (cmd === "native_call") {
+      if (args.cmd === "speak") { speechQueue.push(args.args.uid); pump(); }
+      if (args.cmd === "stopSpeech") { speechQueue = []; }
+      if (args.cmd === "listen" && !(window as any).__noAutoTalk) {
+        // Pretend the learner asks a follow-up out loud.
+        const said = ["why", "why is the", "why is the token", "why is the token secret?"];
+        const w = window as any;
+        const sid = args.args?.sid;
+        w.__listenTimers = said.map((t, i) => setTimeout(() => emit("native", { event: "listen_partial", text: t, sid }), 700 + i * 380));
+        w.__listenTimers.push(setTimeout(() => emit("native", { event: "listen_end", text: said[said.length - 1], reason: "pause", sid }), 700 + said.length * 380 + 900));
+      }
+      if (args.cmd === "stopListen") {
+        ((window as any).__listenTimers ?? []).forEach(clearTimeout);
+        emit("native", { event: "listen_end", text: "", reason: args.args?.reason ?? "cancel", sid: args.args?.sid });
+      }
+      if (args.cmd === "voices") return [
+        { id: "kokoro:af_heart", name: "Heart — warm, clear (recommended)", lang: "en-US", quality: "natural" },
+        { id: "kokoro:af_bella", name: "Bella — bright", lang: "en-US", quality: "natural" },
+        { id: "kokoro:bm_george", name: "George", lang: "en-GB", quality: "natural" },
+        { id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", lang: "en-US", quality: "default" }];
+      return true;
+    }
+    if (cmd === "learning_check") return null;
+    if (cmd === "start_lesson") {
+      // A click on a drawing: answer about that part (as the real model would), not the canned demo.
+      const clicked = /I clicked "([^"]+)"/.exec(args.args?.question ?? "")?.[1];
+      if (args.args?.mode === "question" && clicked) {
+        const id = `Q${Date.now()}`;
+        lessonId = id;
+        setTimeout(() => {
+          emit("lesson:start", { id, mode: "question", selection: clicked, model: "Claude Haiku 5.5" });
+          const steps = [
+            { say: `Here's ${clicked} up close.`, tone: "curious", board: [{ type: "icon", id: `${id}a`, icon: clicked, text: clicked, color: "violet" }, { type: "write", id: `${id}b`, text: `what ${clicked} does here` }] },
+            { say: `And this is how ${clicked} connects to the rest.`, board: [{ type: "box", id: `${id}c`, text: "the rest of the scene", color: "gray" }, { type: "arrow", from: `${id}a`, to: `${id}c`, text: "talks to" }] },
+          ];
+          steps.forEach((step, index) => setTimeout(() => emit("lesson:step", { id, index, step }), 150 + index * 150));
+          setTimeout(() => emit("lesson:done", { id, cost: 0.001, spend: 0.21, cap: 3 }), 600);
+        }, 50);
+        return id;
+      }
+      setTimeout(play, 50);
+      return "L2";
+    }
+    return null;
+  },
+};
+
+const STEPS = [
+  { say: "CSRF means a forged request that rides on your logged-in session.", board: [{ type: "write", id: "t1", text: "CSRF = forged request, using your session", color: "blue" }] },
+  { say: "An attacker's page hides a form or an image that points at a site you're logged in to.", board: [{ type: "box", id: "att", text: "Attacker posts", color: "red" }, { type: "box", id: "vic", text: "Victim browser", color: "blue" }, { type: "arrow", from: "att", to: "vic", text: "hidden form or img" }], screen: [{ type: "highlight", text: "automatically sends", color: "yellow" }] },
+  { say: "Your browser sends the request and automatically attaches your session cookie, so the shop thinks it's you.", board: [{ type: "box", id: "shop", text: "Shop site (logged in)", shape: "cylinder", color: "green" }, { type: "arrow", from: "vic", to: "shop", text: "auto-sends session cookie" }] },
+  { say: "The fix is a token the attacker's page can't read.", board: [{ type: "write", id: "fix", text: "fix: token attacker can't read", color: "green" }, { type: "underline", target: "fix" }, { type: "check", target: "shop" }] },
+];
+
+let lessonId = "";
+let stepIndex = 0;
+// Dev-only hook for trying board layouts: __mavenStep({ say, board: [...] }) in the console.
+(window as unknown as { __mavenStep: (step: unknown) => void }).__mavenStep = (step) =>
+  emit("lesson:step", { id: lessonId, index: stepIndex++, step });
+
+function listenThenPlay() {
+  emit("board:listen", { state: "start" });
+  const words = ["why", "why does", "why does the browser", "why does the browser send the cookie"];
+  let t = 400;
+  for (let i = 0; i < 26; i++) setTimeout(() => emit("native", { event: "listen_level", level: Math.abs(Math.sin(i / 2)) * 0.8 }), 300 + i * 80);
+  words.forEach((w, i) => setTimeout(() => emit("native", { event: "listen_partial", text: w }), (t += 450)));
+  setTimeout(() => {
+    emit("board:listen", { state: "done", text: words[words.length - 1] });
+    play();
+  }, t + 1300);
+}
+
+function play() {
+  const id = `L${Date.now()}`;
+  lessonId = id;
+  stepIndex = STEPS.length;
+  emit("lesson:start", { id, mode: "quick", selection: "Cross-site request forgery", model: "Claude Haiku 5.5", source: "browser", title: "Cross-site request forgery" });
+  STEPS.forEach((step, index) => setTimeout(() => emit("lesson:step", { id, index, step }), 400 + index * 250));
+  setTimeout(() => emit("lesson:done", { id, cost: 0.0008, ttft_ms: 742, spend: 0.42, cap: 5 }), 400 + STEPS.length * 250);
+}
+
+setTimeout(() => {
+  if ((window as any).__noAutoLesson) return;
+  emit("board:open", { phase: "capturing", app: "Google Chrome" });
+  setTimeout(() => emit("board:open", { phase: "context", selection: "Cross-site request forgery", app: "Google Chrome" }), 150);
+  setTimeout(listenThenPlay, 500);
+}, 300);

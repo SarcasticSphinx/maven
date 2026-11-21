@@ -1,0 +1,6 @@
+READING CONTEXT
+DOCUMENT: {title} | {location} | SOURCE APP: {app}
+SECTION: {section}
+EARLIER PAGES SUMMARY: {summary}
+DOCUMENT TEXT:
+"""{document}"""
