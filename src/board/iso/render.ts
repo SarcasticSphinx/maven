@@ -7,7 +7,8 @@ import { buildFrame, hitTest, monoMeasure, PILL_FS, type Anim, type Frame, type 
 import type { Layout } from "./layout";
 import { FLOW, INK, tones } from "./palette";
 import { cardSize, modelFrom, solve, type CardSize, type Solved } from "./solve";
-import type { SceneIn, SModel } from "./spec";
+import { paceReveal } from "./pace";
+import { str, type SceneIn, type SModel } from "./spec";
 
 export type IconFn = (name: string) => string | null; // inner markup of a 24x24 stroke icon
 
@@ -73,7 +74,8 @@ const pop = (t: number) => {
   return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
 };
 
-function opsToSvg(ops: Op[], gid: string): string {
+/** SVG markup for a list of draw ops (shared with still pictures of single objects). */
+export function opsToSvg(ops: Op[], gid: string): string {
   let defs = "";
   let body = "";
   let k = 0;
@@ -186,7 +188,8 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   const defs = sv("defs", {}, svg);
   defs.innerHTML =
     `<filter id="${uid}-blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3.2"/></filter>` +
-    `<linearGradient id="${uid}-fadeG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".25"/><stop offset=".35" stop-color="#fff" stop-opacity="1"/><stop offset="1" stop-color="#fff" stop-opacity=".9"/></linearGradient>` +
+    // the floor grid fades out toward every edge, so a scene melts into the board
+    `<radialGradient id="${uid}-fadeG" cx=".5" cy=".55" r=".56"><stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset=".6" stop-color="#fff" stop-opacity=".85"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>` +
     `<mask id="${uid}-fade" maskUnits="userSpaceOnUse" x="-10000" y="-10000" width="20000" height="20000"><rect x="-10000" y="-10000" width="20000" height="20000" fill="url(#${uid}-fadeG)"/></mask>`;
   const fadeRect = defs.querySelector("rect")!;
   const gridWrap = sv("g", { mask: `url(#${uid}-fade)` }, svg);
@@ -379,8 +382,19 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   /** The picture as it will look once everything has landed (what the camera frames). */
   const restFrame = () => {
     const lf = liveFocus();
-    const key = `${yawGoal}|${steps.length}|${lf ? [...lf].join(",") : ""}|${solved.gap}`;
-    if (!rest || rest.key !== key) rest = { key, f: buildFrame(model, layout, makeView(yawGoal), measure, new Map(), { focus: lf }) };
+    // What is (or is about to be) on the floor; before anything has appeared, the first part to come.
+    const now = performance.now();
+    let shown = model.nodes.filter((n) => {
+      const a = anim.get(n.id);
+      return !started || !a || a.born === -Infinity || a.born <= now + 150;
+    });
+    if (!shown.length && model.nodes.length) {
+      const first = model.nodes.reduce((b, n) => ((anim.get(n.id)?.born ?? 0) < (anim.get(b.id)?.born ?? 0) ? n : b));
+      shown = [first];
+    }
+    const hidden = new Map(model.nodes.filter((n) => !shown.includes(n)).map((n) => [n.id, { s: 0, op: 0, dx: 0, dy: 0, dim: false }]));
+    const key = `${yawGoal}|${steps.length}|${lf ? [...lf].join(",") : ""}|${solved.gap}|${shown.map((n) => n.id).join(",")}`;
+    if (!rest || rest.key !== key) rest = { key, f: buildFrame(model, layout, makeView(yawGoal), measure, hidden, { focus: lf }) };
     return rest.f;
   };
   const aimCamera = (snap: boolean) => {
@@ -810,7 +824,7 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
     // objects popping in and sliding to new places
     for (const a of anim.values()) {
       if (!started || a.born === Infinity) continue;
-      if (a.s < 1) {
+      if (a.s < 1 && now >= a.born) {
         const t = (now - a.born) / 520;
         const s = t <= 0 ? 0 : pop(t);
         if (t >= 1) a.s = 1;
@@ -905,20 +919,66 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   /** Every node gets an entry: hidden until the lesson starts, then popping in one after another. */
   const bornAll = (instant: boolean) => {
     const now = performance.now();
-    const ordered = model.nodes.slice().sort((a, b) => (a.on ? 1 : 0) - (b.on ? 1 : 0) || a.seq - b.seq);
-    let k = 0;
-    for (const n of ordered) {
+    const fresh: SModel["nodes"] = [];
+    for (const n of model.nodes) {
       let a = anim.get(n.id);
       if (!a) {
         a = { s: 0, op: 0, dx: 0, dy: 0, dim: false, born: Infinity, moveT: 0, mx: 0, my: 0 };
         anim.set(n.id, a);
       }
-      if (!started || a.born !== Infinity) continue;
-      if (instant) {
+      if (started && a.born === Infinity) fresh.push(n);
+    }
+    if (!fresh.length) return;
+    if (instant) {
+      for (const n of fresh) {
+        const a = anim.get(n.id)!;
         a.s = 1;
         a.op = 1;
-        a.born = now - 1000;
-      } else a.born = now + k++ * 130;
+        a.born = -Infinity;
+      }
+      return;
+    }
+    // Each part is timed by the step that brought it: that step's words, from
+    // the moment they started, so the part appears when it is named. Steps that
+    // reach the scene together (the board was still opening) keep their order.
+    type Cue = SceneIn & { __say?: unknown; __rate?: unknown; __at?: unknown };
+    const stepOf = new Map<string, number>();
+    steps.forEach((st, k) => {
+      const list = Array.isArray(st.nodes) ? st.nodes : Array.isArray(st.objects) ? st.objects : [];
+      for (const raw of list) {
+        const id = raw && typeof raw === "object" ? str((raw as { id?: unknown }).id, 40) : "";
+        if (id && !stepOf.has(id)) stepOf.set(id, k);
+      }
+    });
+    const groups = new Map<number, SModel["nodes"]>();
+    for (const n of fresh) {
+      const k = stepOf.get(n.id) ?? steps.length - 1;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k)!.push(n);
+    }
+    let prev = now - 1;
+    // The talk has moved on to a new step: parts an earlier step promised but
+    // hasn't shown yet come first, quickly and in their order.
+    const waiting = [...anim.entries()].filter(([id, a]) => a.born > now && a.born !== Infinity && !fresh.some((n) => n.id === id)).sort((x, y) => x[1].born - y[1].born);
+    for (const [, a] of waiting) {
+      a.born = Math.max(now, prev + 300);
+      prev = a.born;
+    }
+    for (const k of [...groups.keys()].sort((a, b) => a - b)) {
+      const cue = steps[k] as Cue;
+      const say = typeof cue?.__say === "string" ? cue.__say : "";
+      const rate = typeof cue?.__rate === "number" && cue.__rate > 0 ? cue.__rate : 1;
+      const at = typeof cue?.__at === "number" && cue.__at <= now && now - cue.__at < 60000 ? cue.__at : now;
+      const group = groups.get(k)!;
+      // the kinds of thing already on the board ("server") can't tell a new part apart
+      const onBoard = model.nodes.filter((m) => !fresh.includes(m)).flatMap((m) => [m.obj, m.word]);
+      const times = paceReveal(group.map((n) => ({ id: n.id, label: n.label, word: n.word, obj: n.obj, on: n.on, seq: n.seq })), say, rate, 520, onBoard);
+      for (const n of group.slice().sort((a, b) => (times.get(a.id) ?? 0) - (times.get(b.id) ?? 0))) {
+        // speech that started a while ago: catch up, but still one part at a time
+        const t = Math.max(at + (times.get(n.id) ?? 0), prev + 380);
+        anim.get(n.id)!.born = t;
+        prev = t;
+      }
     }
   };
 

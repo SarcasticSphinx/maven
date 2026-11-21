@@ -1,5 +1,6 @@
 //! Reading context, prompt assembly, routing + budget guard, and lesson streaming.
 
+use crate::harness::{self, Act, Gate};
 use crate::llm::{self, part, Msg, ObjectScanner, Req};
 use crate::store::{self, ModelDef};
 use crate::AppState;
@@ -41,6 +42,11 @@ fn browser_family(bundle_id: &str) -> Option<crate::ext::Family> {
 const DOC_WORD_CAP: usize = 6000;
 /// The visible screen text for the lesson being built (see run_lesson).
 static SCREEN: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+/// What the screen shows (OCR), for the next prompt's ON SCREEN NOW.
+pub fn set_screen(text: String) {
+    *SCREEN.lock() = text;
+}
 
 // ---------------------------------------------------------------- reading context
 
@@ -325,7 +331,12 @@ pub fn block_a(state: &AppState, ctx: &ReadingCtx) -> String {
         .get(&ctx.doc_key)
         .map(|e| (e.document.clone(), e.summary.clone()))
         .unwrap_or_default();
-    let document = if document.trim().is_empty() { "(no surrounding text could be read)".into() } else { document };
+    block_a_text(ctx, &document, summary.as_deref())
+}
+
+/// Block A from a document's text (the app reads it from the reading buffer).
+pub fn block_a_text(ctx: &ReadingCtx, document: &str, summary: Option<&str>) -> String {
+    let document = if document.trim().is_empty() { "(no surrounding text could be read)" } else { document };
     fill(
         &store::read("prompts/block_a.txt"),
         &[
@@ -333,8 +344,8 @@ pub fn block_a(state: &AppState, ctx: &ReadingCtx) -> String {
             ("location", if ctx.location.is_empty() { "-" } else { &ctx.location }),
             ("app", &ctx.app),
             ("section", &ctx.section),
-            ("summary", summary.as_deref().unwrap_or("none")),
-            ("document", &document),
+            ("summary", summary.unwrap_or("none")),
+            ("document", document),
         ],
     )
 }
@@ -398,6 +409,8 @@ pub struct LessonArgs {
     pub where_text: Option<String>,
     /// What the learner said right after selecting (which part they want).
     pub focus: Option<String>,
+    /// This lesson answers Maven's own clarifying question: don't second-guess the words again.
+    pub clarified: bool,
 }
 
 pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
@@ -429,14 +442,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     let cfg = store::load_models();
     // Lessons were being cut off mid-step at the old limits (a quick lesson with
     // board + screen marks needs ~1.5-2k tokens), so never go below these floors.
-    let floor = match mode.as_str() {
-        // Richer boards (plan line, sequences, code, 3D scenes) need room.
-        "quick" | "ask" => 3600,
-        "question" => 2800,
-        "deeper" | "expert" | "visualize" => 6000,
-        _ => 800,
-    };
-    let max_tokens = (*cfg.max_tokens.get(&mode).unwrap_or(&500)).max(floor);
+    let max_tokens = max_tokens_for(&cfg, &mode);
 
     // What is visible on screen right now (OCR), so screen marks quote only
     // words that are really there. Wait briefly for the screen read.
@@ -456,13 +462,28 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+    // What they said against what is on screen: a likely mishearing ("SSRF"
+    // said, "SSR" shown) is flagged so the model asks instead of guessing.
+    let heard = if mode == "question" { args.question.clone() } else { args.focus.clone() }.unwrap_or_default();
+    let check = if args.clarified {
+        None
+    } else {
+        let visible = format!("{selection}\n{screen}\n{}\n{}\n{}", session.title, last_words(&session.before, 150), first_words(&session.after, 80));
+        harness::mishearing_note(&heard, &visible)
+    };
+    let with_check = |q: &str| match &check {
+        Some(note) => format!("{q} {note}"),
+        None => q.to_string(),
+    };
+    // Enough to ask again the same way once they answer a clarifying question.
+    let retry = json!({"mode": mode, "selection": selection, "question": args.question, "focus": args.focus, "where_text": args.where_text});
     *SCREEN.lock() = screen;
     let a = block_a(&state, &session);
     let board = args.board.clone().unwrap_or_default();
     let messages = if mode == "question" {
         let prior = args.prior.unwrap_or_default();
         let b0 = block_b(&session, "quick", &prior.selection, "empty", "", None);
-        let bq = block_b(&session, "question", &prior.selection, &board, args.question.as_deref().unwrap_or(""), None);
+        let bq = block_b(&session, "question", &prior.selection, &board, &with_check(args.question.as_deref().unwrap_or("")), None);
         let mut first = vec![part(a, true)];
         if let Some((mime, data)) = &session.image {
             first.push(llm::image_part(mime, data));
@@ -474,7 +495,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
             Msg { role: "user", parts: vec![part(bq, false)] },
         ]
     } else {
-        let b = block_b(&session, &mode, &selection, &board, args.focus.as_deref().unwrap_or(""), args.where_text.as_deref());
+        let b = block_b(&session, &mode, &selection, &board, &with_check(args.focus.as_deref().unwrap_or("")), args.where_text.as_deref());
         let mut parts = vec![part(a, true)];
         if let Some((mime, data)) = &session.image {
             parts.push(llm::image_part(mime, data));
@@ -496,22 +517,41 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     let app2 = app.clone();
     let id2 = id.clone();
     let mut raw = String::new();
-    let result = llm::stream(&cfg, &route.model, &route.api_key, &req, |t| {
+    // The harness: the plan line says how much to draw (and the lesson is held
+    // to it); a clarifying question before any teaching stops the lesson there.
+    let mut gate = Gate::new(&mode);
+    let result = llm::stream_until(&cfg, &route.model, &route.api_key, &req, |t| {
         raw.push_str(t);
         for obj in scanner.push(t) {
-            for step in lesson_steps(obj) {
-                if ttft.is_none() {
-                    ttft = Some(started.elapsed().as_millis());
-                }
+            for act in gate.feed(obj, lesson_steps) {
+                ttft.get_or_insert(started.elapsed().as_millis());
+                let step = match act {
+                    Act::Step(s) => s,
+                    Act::Ask(c) => harness::ask_step(&c),
+                };
                 let _ = app2.emit("lesson:step", json!({"id": id2, "index": index, "step": step}));
                 index += 1;
             }
+            if gate.closed() {
+                return false; // the rest waits for their answer
+            }
         }
+        true
     })
     .await;
+    let (planned, asked) = (gate.planned, gate.asked);
     // Keep the model's raw reply of the last lesson, to see what went wrong if one fails.
     let _ = std::fs::create_dir_all(store::path("logs"));
-    let _ = std::fs::write(store::path("logs/last-lesson.txt"), format!("model: {}\nmode: {mode}\n\n{raw}", route.model.label));
+    let _ = std::fs::write(
+        store::path("logs/last-lesson.txt"),
+        format!(
+            "model: {}\nmode: {mode}\ndraw: {}\ncheck: {}\nasked: {}\n\n{raw}",
+            route.model.label,
+            planned.map(|d| d.as_str()).unwrap_or("(no plan line)"),
+            check.as_deref().unwrap_or("-"),
+            asked.as_ref().map(|c| c.ask.as_str()).unwrap_or("-")
+        ),
+    );
     // The model answered in plain sentences instead of JSON lines: still teach
     // it out loud, a couple of sentences per step, instead of showing an error.
     if index == 0 && result.is_ok() {
@@ -524,7 +564,9 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
 
     let total = started.elapsed().as_millis() as u64;
     match result {
-        Ok(usage) => {
+        Ok(mut usage) => {
+            // We hung up early (a clarifying question): the final counts never came.
+            usage.complete_estimate(&req, &raw);
             let free = state.settings.read().gemini_free_tier;
             let c = llm::cost(&route.model, &usage, free);
             store::log_usage(&store::UsageRow {
@@ -539,14 +581,22 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
                 ttft_ms: ttft.unwrap_or(0) as u64,
                 total_ms: total,
             });
+            let clarify = asked.as_ref().map(|c| {
+                let mut v = harness::clarify_json(c);
+                v["retry"] = retry.clone();
+                v
+            });
             let _ = app.emit(
                 "lesson:done",
                 json!({"id": id, "cost": c, "ttft_ms": ttft, "total_ms": total, "usage": usage,
                        "steps": index, "spend": store::month_spend(), "cap": state.settings.read().monthly_cap,
+                       "draw": planned.map(|d| d.as_str()), "clarify": clarify,
                        "error": if index == 0 { Some("The model answered, but not in the lesson format. Try again or switch model.") } else { None }}),
             );
-            state.lessons_today.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            state.session_terms.lock().push(selection.chars().take(60).collect());
+            if asked.is_none() {
+                state.lessons_today.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                state.session_terms.lock().push(selection.chars().take(60).collect());
+            }
         }
         Err(e) => {
             let _ = app.emit("lesson:done", json!({"id": id, "error": e.to_string()}));
@@ -557,11 +607,23 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     maybe_summarize(app.clone(), session.doc_key.clone(), session.earlier.clone());
 }
 
+/// Room for a lesson's answer. Lessons were being cut off mid-step at the old
+/// limits, so never go below these floors (richer boards need room).
+pub fn max_tokens_for(cfg: &store::ModelsConfig, mode: &str) -> u32 {
+    let floor = match mode {
+        "quick" | "ask" => 3600,
+        "question" => 2800,
+        "deeper" | "expert" | "visualize" => 6000,
+        _ => 800,
+    };
+    (*cfg.max_tokens.get(mode).unwrap_or(&500)).max(floor)
+}
+
 /// One parsed JSON object from the model -> the lesson steps in it.
 /// Accepts the documented `{"say","board","screen"}` lines, steps that only
 /// mark the screen, `speech`/`text`/`narration` instead of `say`, and models
 /// that wrap everything in one object such as `{"steps":[...]}`.
-fn lesson_steps(obj: Value) -> Vec<Value> {
+pub fn lesson_steps(obj: Value) -> Vec<Value> {
     let Value::Object(mut m) = obj else { return vec![] };
     if !m.contains_key("say") {
         for alias in ["speech", "speak", "narration", "text", "spoken"] {
@@ -696,6 +758,45 @@ mod tests {
         assert!(lesson_steps(json!({"type": "box", "id": "b1"})).is_empty());
         // The private plan line is never a step (not spoken, not drawn).
         assert!(lesson_steps(json!({"plan": "sequence of 3 actors, then code"})).is_empty());
+    }
+
+    #[test]
+    fn a_whole_reply_through_the_gate() {
+        use crate::harness::{Act, Gate};
+        // the model's reply as it streams, in odd-sized chunks
+        let reply = concat!(
+            "{\"plan\": \"a fact\", \"draw\": \"none\"}\n",
+            "{\"say\": \"A nonce is a number used once.\", \"board\": [{\"type\": \"write\", \"text\": \"nonce\"}]}\n",
+            "{\"steps\": [{\"speech\": \"It stops replays.\"}, {\"board\": [{\"type\": \"box\"}]}]}\n"
+        );
+        let mut scanner = ObjectScanner::default();
+        let mut gate = Gate::new("ask");
+        let mut said = vec![];
+        for chunk in reply.as_bytes().chunks(7) {
+            for obj in scanner.push(std::str::from_utf8(chunk).unwrap()) {
+                for act in gate.feed(obj, lesson_steps) {
+                    match act {
+                        Act::Step(s) => {
+                            assert!(s.get("board").is_none(), "no drawing in a draw:none answer");
+                            said.push(s["say"].as_str().unwrap().to_string());
+                        }
+                        Act::Ask(_) => panic!("nothing to ask"),
+                    }
+                }
+            }
+        }
+        assert_eq!(said, vec!["A nonce is a number used once.", "It stops replays."]);
+
+        // a question first: one spoken question, and nothing after it
+        let reply = "{\"plan\": \"unsure\", \"ask\": \"SSR or SSRF?\", \"options\": [\"SSR\", \"SSRF\"]}\n{\"say\": \"SSRF is…\"}\n";
+        let mut scanner = ObjectScanner::default();
+        let mut gate = Gate::new("ask");
+        let mut acts = vec![];
+        for obj in scanner.push(reply) {
+            acts.extend(gate.feed(obj, lesson_steps));
+        }
+        assert_eq!(acts.len(), 1);
+        assert!(matches!(&acts[0], Act::Ask(c) if c.options == vec!["SSR".to_string(), "SSRF".to_string()]));
     }
 
     #[test]

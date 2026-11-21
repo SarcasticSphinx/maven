@@ -28,13 +28,15 @@ First launch opens **Settings → Setup**:
 |---|---|
 | Circle anything | **Control + Option**, then draw around it (a glowing dot follows the pointer; Esc or right-click cancels). Maven captures that region, reads it, and sends the picture with the lesson |
 | Explain selection | Select text → **⌥Space** (change in Settings → General) |
+| Talk to Maven | **Hold** ⌥Space (or Control + Option) and talk for as long as you like; let go to send. A quick tap listens hands-free instead (a 2 s pause ends it). With the board in front, the hotkey asks a follow-up by voice |
+| When Maven isn't sure | It asks first ("Did you mean SSR or SSRF?") with options: tap one, press 1–4, say it, or type it |
 | Pause / resume | **Space** (board focused) or ❚❚ |
 | Replay last step | **←** or ↺ |
 | Speed | 0.8–1.5× selector |
 | Quiet mode | 🔇: captions on the board instead of audio |
 | Transcript | ☰ (hidden by default) |
 | Longer lesson | **Deeper** (Haiku, ~1,500 tokens) · **Expert** (Sonnet) |
-| Follow-up | Question box; hold **Fn** to dictate with Granola, or type |
+| Follow-up | Question box: talk (it listens after each answer), hold the hotkey, or type |
 | Drill-down | Select a word on the board/transcript → **⌥Space** again; breadcrumb steps back |
 | Keep | Saves `~/Maven/notes/YYYY-MM-DD-term.md` + board PNG, adds the term to `knowledge.jsonl`; “Keep as example” also updates `examples.md` |
 | Close | **Esc** (works even when the board isn't focused). The lesson is forgotten. |
@@ -73,10 +75,12 @@ First launch opens **Settings → Setup**:
 * **Why the board never steals focus:** it is shown with `orderFrontRegardless` (not `makeKeyAndOrderFront`), on every Space and over full-screen apps (`canJoinAllSpaces | fullScreenAuxiliary`). It takes focus only when the lesson ends, so the question box can receive Granola's paste.
 * **Notch island:** a transparent window over the camera notch (above the menu bar, click-through while closed). A light cursor poll opens it when the pointer touches the notch; it springs open Dynamic Island style with segments for the live lesson, voice, speed, quick model, budget and toggles. While a lesson plays, the closed island shows a live indicator beside the notch (`src/island`, `src-tauri/src/island.rs`).
 * **Lasso:** the Swift helper watches for Control + Option on its own (global key monitors, needs Accessibility). The overlay on that display takes the mouse, shows the dot and fading trail, and sends the outline; the helper captures that region with ScreenCaptureKit (Maven's own windows excluded), reads it with Vision, and the image goes to the model alongside the text. Needs Screen Recording.
-* **Live drawing:** one pen timeline (`src/board/pen.ts`, its own frame loop so it works the same in Safari's engine) draws everything in order, with a pen tip riding on the stroke: outlines traced, hatching sketched, labels hand-written glyph by glyph from Excalifont outlines, arrows shaft then head. It speeds up if it falls behind the voice. Shapes are cached templates (`src/board/shapes.ts`): rect, ellipse, diamond, triangle, hexagon, parallelogram, cylinder, cloud, document, person, note; plus groups, highlights, ticks and crosses.
+* **Live drawing:** one pen timeline (`src/board/pen.ts`, its own frame loop so it works the same in Safari's engine) draws everything in order, with a pen tip riding on the stroke: outlines drawn then filled, words wiped in at reading pace, arrows line then head then label. It speeds up if it falls behind the voice. Shapes are clean cached paths (`src/board/shapes.ts`): rect, ellipse, diamond, triangle, hexagon, parallelogram, cylinder, cloud, document, person, note; plus groups, highlights, ticks and crosses. (The screen overlay keeps the hand-written pen.)
+* **Teaching pace:** a scene is built while Maven talks. Each step carries its words, speed and start time; every new part appears when the speech names it (`iso/pace.ts`), parts of a step that ended early catch up before the next step's, and the camera frames only what has appeared.
+* **Harness** (`src-tauri/src/harness.rs`): the model's private plan line says how much to draw (`"draw": "none" | "light" | "rich"`), and the app holds the lesson to it (no board for a fact, a small picture for one relationship). If the model isn't sure what you meant it asks instead (`"ask"` + `"options"`): the stream stops there, the question is spoken and shown, and your answer restarts the lesson aimed at it. Before the model runs, a term you said that is one letter off an acronym on screen (SSRF said, SSR shown) is flagged, so the model asks rather than guessing.
 * **Cozy 3D scenes** (`src/board/iso/`): the board's main way to explain things. A lesson sends a `scene` item that only *names* objects and how they link (`{"id":"db","obj":"database","label":"orders"}`); no coordinates, no geometry. An SVG isometric engine lays it out from the links, routes links along the floor grid, places every label clear of everything (checked from all four corners), and draws ~150 built-in objects (`library.ts`) in one warm, outlined style, with packets flowing along links, meters, metric chips and an info card. The learner can drag to turn it (it settles on the nearest corner) and click any part to ask about it. `focus3d` moves the camera in on parts. Your own objects go in `~/Maven/objects/*.json` (see the README there); they're read at start and before each lesson, validated, and their names are added to the prompt.
 * **Board size:** the drawing stays at 100%; when it outgrows the board, the window grows (native animated resize), up to the screen.
-* **Board:** an Excalidraw-style whiteboard (white, dot grid, Excalifont, rough.js shapes in Open Color pastels). Nodes are placed in 2D like a diagram: an arrow's target goes right of / below its source, siblings stack, fan-ins sit under their sources, loose items flow in rows; placed nodes never move. Drag or scroll to pan, pinch to zoom, the % button fits. The view follows new drawing until you move it.
+* **Board:** a cozy, minimal board in the scenes' style: warm paper with no grid, pastel cards with an ink outline and a small shadow, mono pill labels on smooth arrows, and the scene library's own 3D objects as icons (`iso/still.ts`). Nodes are placed in 2D like a diagram: an arrow's target goes right of / below its source, siblings stack, fan-ins sit under their sources, loose items flow in rows; placed nodes never move. Drag or scroll to pan, pinch to zoom, the % button fits. The view follows new drawing until you move it.
 * **Voice:** each step is split into sentences and synthesized in order by a warm Kokoro process (`~/Maven/voice/maven_tts.py`); the Swift helper plays the WAVs and emits the same start/end events as the system voice, so drawing stays in sync with speech.
 * **Streaming:** the model writes JSON Lines; a brace-matching scanner emits each step the moment it closes, so step 1 is spoken while later steps are still being generated.
 * **Caching:** system prompt + `me.md` + `examples.md`, then *Block A* (the document text, fixed per document in an in-memory reading buffer) are byte-identical across lookups in the same document → cache hits. *Block B* (mode, board, question, related terms, the local spot around the selection, selection) comes last.
@@ -112,6 +116,11 @@ pnpm app                        # the same, signed with the local "Maven Local S
 # 3D scenes
 pnpm dev  # then /iso-preview.html (?mode=demo&s=request, ?mode=catalog&yaw=90, ?mode=domtest&n=300) and /scene-preview.html (a whole lesson on the board)
 ./node_modules/.bin/esbuild src/dev/iso.test.ts --bundle --platform=node --format=esm --outfile=/tmp/iso-test.mjs && node /tmp/iso-test.mjs 2000
+./node_modules/.bin/esbuild src/dev/board.test.ts --bundle --platform=node --format=esm --outfile=/tmp/board-test.mjs && node /tmp/board-test.mjs 5000
+# /scene-preview.html?l=flat (2D board), ?l=edge (hostile items), ?clarify=1 (the ask-first card)
+# Three real lessons through the real prompt, routing and harness (a misheard term, a plain fact,
+# a "how it works"), no windows; spends ~$0.003 of your budget and logs it as "selftest":
+/Applications/Maven.app/Contents/MacOS/maven --live-test /tmp/maven-live-test.json
 cd src-tauri && cargo test --lib
 ```
 

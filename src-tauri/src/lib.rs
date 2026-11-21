@@ -3,11 +3,13 @@
 //! loud while sketching on a small board and pointing at your screen.
 
 mod ext;
+mod harness;
 mod island;
 mod sheets;
 mod voicewords;
 mod lesson;
 mod llm;
+mod selftest;
 mod native;
 mod store;
 mod tts;
@@ -270,7 +272,8 @@ async fn on_hotkey(app: AppHandle) {
     // Hotkey pressed while MAVEN itself is frontmost → drill down into a word
     // selected on the board or in the transcript.
     if front_pid == std::process::id() as u64 && board.is_visible().unwrap_or(false) {
-        let _ = board.emit("board:drill", ());
+        // Nothing selected there: the board asks a follow-up by voice (held: until let go).
+        let _ = board.emit("board:drill", json!({"held": KEY_HELD.load(Ordering::SeqCst)}));
         return;
     }
 
@@ -530,14 +533,17 @@ async fn assist_task(app: AppHandle, gen: u64, front: Value) {
     let sid = format!("assist-{gen}");
     *LISTEN_SID.lock() = sid.clone();
     *LISTEN_TX.lock() = Some(tx);
-    let _ = app.emit_to("board", "board:listen", json!({"state": "start", "assist": true}));
-    // Up to 9 s to start talking; a 1.5 s pause ends the question.
-    let listening = state.native().call("listen", json!({"quiet": 9.0, "pause": 1.5, "max": 40, "sid": sid}), 10000).await;
+    // Held: as long as the key is down. A tap: up to 9 s to start talking, and a 2.2 s pause ends the question.
+    let listening = listen_session(&app, &sid, (9.0, 2.2)).await;
     let (text, reason) = match listening {
-        Ok(_) => tokio::time::timeout(Duration::from_secs(45), rx).await.ok().and_then(|r| r.ok()).unwrap_or_default(),
+        Ok(_) => {
+            let r = tokio::time::timeout(Duration::from_secs(130), rx).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+            LISTEN_LIVE.store(false, Ordering::SeqCst);
+            r
+        }
         Err(e) => {
             LISTEN_TX.lock().take();
-            let _ = app.emit_to("board", "board:listen", json!({"state": "unavailable", "error": e.to_string()}));
+            let _ = app.emit_to("board", "board:listen", json!({"state": "unavailable", "error": e}));
             notice(&app, &format!("Voice is off ({e}). You can still circle something."));
             // No voice: the circle still works. Wait for one (or for Esc).
             for _ in 0..600 {
@@ -792,7 +798,7 @@ async fn lasso_done(app: AppHandle, rect: Area, points: Vec<[f64; 2]>) -> Result
         let n = state.native();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(2500)).await;
-            if ASSIST_GEN.load(Ordering::SeqCst) == gen && !ASSIST_HEARD.load(Ordering::SeqCst) {
+            if ASSIST_GEN.load(Ordering::SeqCst) == gen && !ASSIST_HEARD.load(Ordering::SeqCst) && !KEY_HELD.load(Ordering::SeqCst) {
                 let _ = n.call("stopListen", json!({"reason": "done", "sid": format!("assist-{gen}")}), 500).await;
             }
         });
@@ -809,9 +815,97 @@ static LISTEN_TX: parking_lot::Mutex<Option<tokio::sync::oneshot::Sender<(String
 static LISTEN_SID: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 static LISTEN_GEN: AtomicU64 = AtomicU64::new(0);
 
+// ---------------------------------------------------------------- hold to talk
+
+/// The hotkey (or Control + Option) is down right now: Maven listens until it is let go.
+static KEY_HELD: AtomicBool = AtomicBool::new(false);
+static KEY_DOWN_AT: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
+/// How long the key was held when it was last let go (ms).
+static KEY_HELD_MS: AtomicU64 = AtomicU64::new(0);
+/// What Rust's own listening session has heard so far.
+static LISTEN_TEXT: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+/// Rust's listening session is running in the helper (it can be switched or stopped).
+static LISTEN_LIVE: AtomicBool = AtomicBool::new(false);
+/// After a tap, how the current session goes on hands-free: (seconds to start talking, pause that ends it).
+static LISTEN_FREE: parking_lot::Mutex<(f64, f64)> = parking_lot::Mutex::new((3.0, 2.0));
+/// Let go sooner than this with nothing said: a tap, so keep listening hands-free.
+const TAP_MS: u64 = 450;
+
+fn key_down(early_ms: u64) {
+    *KEY_DOWN_AT.lock() = Instant::now().checked_sub(Duration::from_millis(early_ms)).or_else(|| Some(Instant::now()));
+    KEY_HELD.store(true, Ordering::SeqCst);
+}
+
+fn key_up(app: &AppHandle) {
+    if !KEY_HELD.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let held = KEY_DOWN_AT.lock().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
+    KEY_HELD_MS.store(held, Ordering::SeqCst);
+    // The board's own voice box (a follow-up asked while the board is in front).
+    let _ = app.emit_to("board", "board:key_up", json!({"held_ms": held}));
+    if LISTEN_TX.lock().is_some() && LISTEN_LIVE.load(Ordering::SeqCst) {
+        let sid = LISTEN_SID.lock().clone();
+        apply_release(app, sid, held);
+    }
+    // Not listening yet: the session sees the key is up when it starts.
+}
+
+/// The key was let go during a listening session: a quick tap with nothing said
+/// carries on hands-free; otherwise they're done talking. While the circling
+/// layer waits for a circle, letting go in silence never ends it: they may
+/// circle next.
+fn apply_release(app: &AppHandle, sid: String, held_ms: u64) {
+    let st = app.state::<AppState>();
+    let Some(n) = st.native.get().cloned() else { return };
+    let circling = st.lasso.lock().is_some() || ASSIST_DRAWING.load(Ordering::SeqCst);
+    let said = LISTEN_TEXT.lock().clone();
+    let tap = is_tap(held_ms, &said) || (circling && is_filler(&said));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if tap {
+            let (quiet, pause) = *LISTEN_FREE.lock();
+            let _ = n.call("listenUpdate", json!({"sid": sid, "hold": false, "quiet": quiet, "pause": pause}), 500).await;
+            let _ = app.emit_to("board", "board:listen", json!({"state": "mode", "hold": false}));
+        } else {
+            // A moment more for the last word, then recognise what was said.
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if *LISTEN_SID.lock() == sid {
+                let _ = n.call("stopListen", json!({"reason": "release", "sid": sid}), 500).await;
+            }
+        }
+    });
+}
+
+/// A quick press with nothing said yet: the learner tapped the key (listen
+/// hands-free) rather than holding it to talk (let go = done).
+fn is_tap(held_ms: u64, heard: &str) -> bool {
+    held_ms < TAP_MS && is_filler(heard)
+}
+
+/// Start Rust's own listening session: push to talk while the key is held,
+/// hands-free otherwise. `free` = (seconds to start talking, pause that ends it).
+async fn listen_session(app: &AppHandle, sid: &str, free: (f64, f64)) -> Result<(), String> {
+    let hold = KEY_HELD.load(Ordering::SeqCst);
+    *LISTEN_FREE.lock() = free;
+    LISTEN_TEXT.lock().clear();
+    LISTEN_LIVE.store(false, Ordering::SeqCst);
+    let _ = app.emit_to("board", "board:listen", json!({"state": "start", "hold": hold}));
+    let params = json!({"quiet": free.0, "pause": free.1, "max": if hold { 120 } else { 60 }, "hold": hold, "sid": sid});
+    app.state::<AppState>().native().call("listen", params, 10000).await.map_err(|e| e.to_string())?;
+    if *LISTEN_SID.lock() == sid {
+        LISTEN_LIVE.store(true, Ordering::SeqCst);
+        // Let go while the microphone was starting up.
+        if hold && !KEY_HELD.load(Ordering::SeqCst) {
+            apply_release(app, sid.to_string(), KEY_HELD_MS.load(Ordering::SeqCst));
+        }
+    }
+    Ok(())
+}
+
 /// After a selection or a circle: listen for a moment so the learner can say
 /// which part they want ("just the second line", "why the cookie is sent").
-/// Silence means: explain the whole thing.
+/// Silence means: explain the whole thing. Holding the key: as long as it's held.
 async fn listen_then_start(app: AppHandle, mut args: LessonArgs) {
     let state = app.state::<AppState>();
     let gen = LISTEN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -823,16 +917,17 @@ async fn listen_then_start(app: AppHandle, mut args: LessonArgs) {
     let sid = format!("sel-{gen}");
     *LISTEN_SID.lock() = sid.clone();
     *LISTEN_TX.lock() = Some(tx);
-    let _ = app.emit_to("board", "board:listen", json!({"state": "start"}));
-    if let Err(e) = state.native().call("listen", json!({"quiet": 2.6, "pause": 1.3, "max": 15, "sid": sid}), 10000).await {
+    // A tap: 3 s to start saying which part, and a 2 s pause ends it.
+    if let Err(e) = listen_session(&app, &sid, (3.0, 2.0)).await {
         LISTEN_TX.lock().take();
-        let _ = app.emit_to("board", "board:listen", json!({"state": "unavailable", "error": e.to_string()}));
+        let _ = app.emit_to("board", "board:listen", json!({"state": "unavailable", "error": e}));
         if LISTEN_GEN.load(Ordering::SeqCst) == gen {
             start_lesson_inner(&app, args);
         }
         return;
     }
-    let (text, reason) = tokio::time::timeout(Duration::from_secs(20), rx).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+    let (text, reason) = tokio::time::timeout(Duration::from_secs(130), rx).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+    LISTEN_LIVE.store(false, Ordering::SeqCst);
     if LISTEN_GEN.load(Ordering::SeqCst) != gen {
         return; // closed, or a new selection replaced this one
     }
@@ -850,6 +945,7 @@ async fn listen_then_start(app: AppHandle, mut args: LessonArgs) {
 
 fn stop_listening(app: &AppHandle) {
     LISTEN_GEN.fetch_add(1, Ordering::SeqCst);
+    LISTEN_LIVE.store(false, Ordering::SeqCst);
     if LISTEN_TX.lock().take().is_some() {
         if let Some(n) = app.state::<AppState>().native.get() {
             let n = n.clone();
@@ -1517,6 +1613,12 @@ fn append_profile_line(section: String, text: String) -> Result<(), String> {
 // ---------------------------------------------------------------- app
 
 pub fn run() {
+    // `Maven --live-test [report.json]`: a few real lessons, no windows, then exit.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--live-test") {
+        let out = args.get(i + 1).cloned().unwrap_or_else(|| store::path("logs/live-test.json").to_string_lossy().into_owned());
+        std::process::exit(selftest::run(&out));
+    }
     store::ensure().expect("cannot create ~/Maven");
     let settings = store::load_settings();
 
@@ -1534,13 +1636,18 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if event.state != ShortcutState::Pressed {
-                        return;
-                    }
                     if *shortcut == esc_shortcut() {
-                        let _ = app.emit_to("board", "board:esc", ());
+                        if event.state == ShortcutState::Pressed {
+                            let _ = app.emit_to("board", "board:esc", ());
+                        }
                         return;
                     }
+                    // Hold the hotkey to talk for as long as it's down; let go to send.
+                    if event.state == ShortcutState::Released {
+                        key_up(app);
+                        return;
+                    }
+                    key_down(0);
                     let app = app.clone();
                     tauri::async_runtime::spawn(on_hotkey(app));
                 })
@@ -1600,8 +1707,12 @@ pub fn run() {
                         if let Some(l) = label {
                             let _ = h2.emit_to(l.as_str(), "lasso:ptr", ev);
                         }
+                    } else if ev["event"] == "chord_up" {
+                        key_up(&h2);
                     } else if ev["event"] == "chord" {
                         // Control + Option: circle (lasso) or explain the selected text, per the switch.
+                        // The helper reports it after a quarter second held; held, it is also push to talk.
+                        key_down(250);
                         let h3 = h2.clone();
                         let (enabled, text_mode) = {
                             let st = h3.state::<AppState>();
@@ -1616,6 +1727,9 @@ pub fn run() {
                         }
                     } else if ev["event"] == "listen_partial" {
                         let mine = ev["sid"].as_str() == Some(LISTEN_SID.lock().as_str());
+                        if mine {
+                            *LISTEN_TEXT.lock() = ev["text"].as_str().unwrap_or("").to_string();
+                        }
                         if mine && ev["text"].as_str().is_some_and(|t| !is_filler(t)) {
                             ASSIST_HEARD.store(true, Ordering::SeqCst);
                         }
@@ -1724,6 +1838,35 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    #[test]
+    fn tap_or_hold() {
+        // a quick tap, nothing said: keep listening hands-free
+        assert!(is_tap(0, ""));
+        assert!(is_tap(200, "um"));
+        assert!(is_tap(TAP_MS - 1, "  "));
+        // held long enough, or already talking: letting go sends it
+        assert!(!is_tap(TAP_MS, ""));
+        assert!(!is_tap(3000, ""));
+        assert!(!is_tap(200, "just the second line"));
+        assert!(!is_tap(5000, "why is the cookie sent"));
+    }
+
+    #[test]
+    fn key_state_round_trip() {
+        key_down(0);
+        assert!(KEY_HELD.load(Ordering::SeqCst));
+        assert!(KEY_DOWN_AT.lock().is_some());
+        key_down(250); // the chord is reported a quarter second late
+        let held = KEY_DOWN_AT.lock().unwrap().elapsed().as_millis();
+        assert!(held >= 250, "{held}");
+        KEY_HELD.store(false, Ordering::SeqCst);
+    }
 }
 
 #[cfg(test)]

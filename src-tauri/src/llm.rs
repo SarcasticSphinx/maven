@@ -56,6 +56,29 @@ pub struct Req {
     pub max_tokens: u32,
 }
 
+impl Req {
+    /// Rough input size in tokens (~4 characters each, an image ~1,500), for
+    /// when a reply was cut short before the provider reported its counts.
+    pub fn estimate_tokens(&self) -> u64 {
+        let part = |p: &Part| if p.image.is_some() { 1500 } else { p.text.chars().count() as u64 / 4 };
+        self.system.iter().map(part).sum::<u64>() + self.messages.iter().flat_map(|m| m.parts.iter()).map(part).sum::<u64>()
+    }
+}
+
+impl Usage {
+    /// We stopped reading early: fill in what the provider never reported, so
+    /// the month's spend (and the budget guard) still counts this call.
+    pub fn complete_estimate(&mut self, req: &Req, reply: &str) {
+        if !self.stopped {
+            return;
+        }
+        self.output = self.output.max(reply.chars().count() as u64 / 4);
+        if self.input == 0 && self.cache_read == 0 && self.cache_write == 0 {
+            self.input = req.estimate_tokens();
+        }
+    }
+}
+
 #[derive(Default, Serialize, Clone, Debug)]
 pub struct Usage {
     pub input: u64,
@@ -64,6 +87,9 @@ pub struct Usage {
     pub cache_write: u64,
     /// The provider's own figure for what this call cost (OpenRouter reports it).
     pub billed: Option<f64>,
+    /// We stopped reading early: the provider's final counts never arrived.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 pub fn cost(m: &ModelDef, u: &Usage, free: bool) -> f64 {
@@ -81,12 +107,23 @@ pub fn cost(m: &ModelDef, u: &Usage, free: bool) -> f64 {
         / per
 }
 
-pub async fn stream(
+pub async fn stream(cfg: &ModelsConfig, model: &ModelDef, key: &str, req: &Req, mut on_text: impl FnMut(&str)) -> Result<Usage> {
+    stream_until(cfg, model, key, req, |t| {
+        on_text(t);
+        true
+    })
+    .await
+}
+
+/// Like `stream`, but `on_text` returns false to stop reading (the reply is
+/// complete for our purposes, e.g. the model asked a question first). The
+/// connection is dropped, so the model stops generating and billing.
+pub async fn stream_until(
     cfg: &ModelsConfig,
     model: &ModelDef,
     key: &str,
     req: &Req,
-    mut on_text: impl FnMut(&str),
+    mut on_text: impl FnMut(&str) -> bool,
 ) -> Result<Usage> {
     let base = cfg
         .providers
@@ -214,7 +251,10 @@ pub async fn stream(
                     }
                     "content_block_delta" => {
                         if let Some(t) = v["delta"]["text"].as_str() {
-                            on_text(t);
+                            if !on_text(t) {
+                                usage.stopped = true;
+                                return Ok(usage);
+                            }
                         }
                     }
                     "message_delta" => {
@@ -227,7 +267,10 @@ pub async fn stream(
                 }
             } else {
                 if let Some(t) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
-                    on_text(t);
+                    if !on_text(t) {
+                        usage.stopped = true;
+                        return Ok(usage);
+                    }
                 }
                 if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
                     let cached = u.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64).unwrap_or(0);
@@ -349,6 +392,28 @@ impl ObjectScanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_cut_short_still_counts() {
+        let req = Req {
+            system: vec![Part { text: "x".repeat(4000), cache: true, image: None }],
+            messages: vec![Msg { role: "user", parts: vec![Part { text: "y".repeat(800), cache: false, image: None }, Part { text: String::new(), cache: false, image: Some(("image/png".into(), "AAAA".into())) }] }],
+            max_tokens: 100,
+        };
+        assert_eq!(req.estimate_tokens(), 1000 + 200 + 1500);
+        // stopped before the provider's counts came: estimated from the request and reply
+        let mut u = Usage { stopped: true, ..Default::default() };
+        u.complete_estimate(&req, &"z".repeat(400));
+        assert_eq!((u.input, u.output), (2700, 100));
+        // what the provider did report is kept
+        let mut u = Usage { stopped: true, cache_read: 900, output: 150, ..Default::default() };
+        u.complete_estimate(&req, &"z".repeat(400));
+        assert_eq!((u.input, u.cache_read, u.output), (0, 900, 150));
+        // a reply read to the end is left alone
+        let mut u = Usage { output: 5, ..Default::default() };
+        u.complete_estimate(&req, &"z".repeat(400));
+        assert_eq!((u.input, u.output), (0, 5));
+    }
 
     #[test]
     fn scanner_streams_steps_across_chunks() {

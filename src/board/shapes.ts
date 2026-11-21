@@ -1,40 +1,42 @@
-// Shape templates for the board, Excalidraw style.
-//
-// Every shape is generated at the origin for a given size and kept in an LRU
-// cache, so a box the model asks for is a lookup plus a translate, never a
-// fresh computation. Common sizes are pre-generated while the board is idle.
-// Sizes are rounded to 4 px and each size has three hand-drawn variants, so
-// boxes still look hand-made rather than stamped.
+// Shapes for the board: clean, rounded and cozy, in the same family as the
+// objects of the 3D scenes. Each shape is an outline (drawn by the pen), a
+// pastel fill and a soft offset shadow, so a box reads like a little card
+// sitting on the board. Paths are built at the origin and cached by size.
 
-import rough from "roughjs";
-import type { Drawable, Options } from "roughjs/bin/core";
+export const INK = "#1f1d1b";
+export const PAPER = "#fffdf8";
+/** Hairlines inside cards (table rows, lifelines). */
+export const RULE = "#ddd3c4";
 
-export const INK = "#1e1e1e";
-
-// Open Color, the palette Excalidraw sketches use.
+/** Pastel fills: the tops of the scene palette. */
 export const FILLS: Record<string, string> = {
-  blue: "#a5d8ff",
-  green: "#b2f2bb",
-  yellow: "#ffec99",
-  violet: "#d0bfff",
-  red: "#ffc9c9",
-  orange: "#ffd8a8",
-  cyan: "#99e9f2",
-  gray: "#dee2e6",
-  white: "#ffffff",
+  blue: "#d8e5f8",
+  green: "#d9eecb",
+  yellow: "#fbe4a6",
+  violet: "#e3d9f6",
+  red: "#f8cfc9",
+  orange: "#f9d3b4",
+  cyan: "#cdecea",
+  teal: "#cdecea",
+  pink: "#f9d6e4",
+  gray: "#ebe6de",
+  white: PAPER,
 };
+/** Lines and coloured words: deeper tones of the same colours. */
 export const STROKES: Record<string, string> = {
-  blue: "#1971c2",
-  green: "#2f9e44",
-  yellow: "#f08c00",
-  violet: "#6741d9",
-  red: "#e03131",
-  orange: "#e8590c",
-  cyan: "#0c8599",
-  gray: "#495057",
+  blue: "#3d6bb3",
+  green: "#3e8a4f",
+  yellow: "#b8801c",
+  violet: "#6a55b5",
+  red: "#c4473b",
+  orange: "#c76a2c",
+  cyan: "#2b8580",
+  teal: "#2b8580",
+  pink: "#b8507a",
+  gray: "#6f685f",
   black: INK,
 };
-export const CYCLE = ["blue", "green", "yellow", "violet", "red", "orange", "cyan"];
+export const CYCLE = ["blue", "yellow", "violet", "green", "orange", "cyan", "red"];
 
 export const SHAPES = ["rect", "ellipse", "diamond", "triangle", "hexagon", "parallelogram", "cylinder", "cloud", "document", "person", "note"] as const;
 export type Shape = (typeof SHAPES)[number];
@@ -45,39 +47,51 @@ export function outlineKind(shape: Shape): "ellipse" | "diamond" | "rect" {
   return shape === "ellipse" || shape === "cloud" ? "ellipse" : shape === "diamond" ? "diamond" : "rect";
 }
 
-const gen = rough.generator();
-const cache = new Map<string, Drawable[]>();
-const LIMIT = 400;
-export const cacheStats = { hits: 0, misses: 0 };
-
-const seedOf = (s: string) => {
-  let h = 7;
-  for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return (h % 2_000_000) + 1;
-};
-
-/** How a shape is filled. Solid is the calm default; the textured styles are
- *  for when texture means something (danger, "unknown", a second group…). */
+/** How a shape is filled. Solid is the calm default; a texture is for when it
+ *  means something (hachure = untrusted, cross = blocked, dots = unknown). */
 export const FILL_STYLES = ["solid", "hachure", "cross", "dots", "zigzag", "none"] as const;
 export type FillStyle = (typeof FILL_STYLES)[number];
-export const fillStyleOf = (s: unknown): FillStyle => (FILL_STYLES as readonly string[]).includes(s as string) ? (s as FillStyle) : "solid";
-const ROUGH_FILL: Record<FillStyle, string> = { solid: "solid", hachure: "hachure", cross: "cross-hatch", dots: "dots", zigzag: "zigzag", none: "solid" };
+export const fillStyleOf = (s: unknown): FillStyle => ((FILL_STYLES as readonly string[]).includes(s as string) ? (s as FillStyle) : "solid");
 
-function base(seed: number, fill?: string, style: FillStyle = "solid"): Options {
-  return {
-    seed,
-    roughness: 1,
-    bowing: 1,
-    strokeWidth: 1.8,
-    stroke: INK,
-    ...(fill && style !== "none"
-      ? { fill, fillStyle: ROUGH_FILL[style], hachureGap: style === "dots" ? 7 : 5.5, fillWeight: style === "dots" ? 1.6 : 1.3, hachureAngle: -41 }
-      : {}),
-  };
+/** Texture patterns laid over a pastel fill (ids `bp-<style>`), for one SVG's <defs>. */
+export const PATTERN_DEFS =
+  `<pattern id="bp-hachure" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><path d="M0 0V7" stroke="${INK}" stroke-opacity=".22" stroke-width="1.4"/></pattern>` +
+  `<pattern id="bp-zigzag" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><path d="M0 0V7" stroke="${INK}" stroke-opacity=".22" stroke-width="1.4"/></pattern>` +
+  `<pattern id="bp-cross" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V8M0 0H8" stroke="${INK}" stroke-opacity=".2" stroke-width="1.3"/></pattern>` +
+  `<pattern id="bp-dots" width="8" height="8" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.3" fill="${INK}" fill-opacity=".28"/></pattern>`;
+
+const n1 = (v: number) => (Math.round(v * 10) / 10).toString();
+type Pt = [number, number];
+
+/** A closed polygon with rounded corners. */
+export function roundPoly(pts: Pt[], r: number): string {
+  const n = pts.length;
+  let d = "";
+  for (let i = 0; i < n; i++) {
+    const p = pts[i];
+    const a0 = pts[(i - 1 + n) % n];
+    const b0 = pts[(i + 1) % n];
+    const l1 = Math.hypot(a0[0] - p[0], a0[1] - p[1]) || 1;
+    const l2 = Math.hypot(b0[0] - p[0], b0[1] - p[1]) || 1;
+    const k = Math.min(r, l1 / 2, l2 / 2);
+    const a: Pt = [p[0] + ((a0[0] - p[0]) / l1) * k, p[1] + ((a0[1] - p[1]) / l1) * k];
+    const b: Pt = [p[0] + ((b0[0] - p[0]) / l2) * k, p[1] + ((b0[1] - p[1]) / l2) * k];
+    d += `${i === 0 ? "M" : "L"}${n1(a[0])} ${n1(a[1])}Q${n1(p[0])} ${n1(p[1])} ${n1(b[0])} ${n1(b[1])}`;
+  }
+  return d + "Z";
 }
 
-function roundedRect(w: number, h: number, r = Math.min(14, w / 4, h / 4)): string {
-  return `M ${r} 0 L ${w - r} 0 Q ${w} 0 ${w} ${r} L ${w} ${h - r} Q ${w} ${h} ${w - r} ${h} L ${r} ${h} Q 0 ${h} 0 ${h - r} L 0 ${r} Q 0 0 ${r} 0 Z`;
+/** A rounded rectangle at (x, y). */
+export function roundRect(x: number, y: number, w: number, h: number, r: number): string {
+  return roundPoly(
+    [
+      [x, y],
+      [x + w, y],
+      [x + w, y + h],
+      [x, y + h],
+    ],
+    Math.min(r, w / 2, h / 2),
+  );
 }
 
 function cloudPath(w: number, h: number): string {
@@ -86,106 +100,76 @@ function cloudPath(w: number, h: number): string {
     const a = (i / n) * Math.PI * 2 - Math.PI / 2;
     return [w / 2 + (w / 2 - 6) * Math.cos(a), h / 2 + (h / 2 - 5) * Math.sin(a)];
   });
-  let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  let d = `M${n1(pts[0][0])} ${n1(pts[0][1])}`;
   for (let i = 1; i <= n; i++) {
     const [x, y] = pts[i % n];
     const [px, py] = pts[i - 1];
     const r = Math.hypot(x - px, y - py) * 0.62;
-    d += ` A ${r.toFixed(1)} ${r.toFixed(1)} 0 0 1 ${x.toFixed(1)} ${y.toFixed(1)}`;
+    d += `A${n1(r)} ${n1(r)} 0 0 1 ${n1(x)} ${n1(y)}`;
   }
-  return d + " Z";
+  return d + "Z";
 }
 
-function build(shape: Shape, w: number, h: number, fill: string | undefined, seed: number, style: FillStyle): Drawable[] {
-  const o = base(seed, fill, shape === "note" ? "solid" : style);
+/** A shape at the origin: its outline (also its fill and shadow) and any inner lines. */
+export type ShapeArt = { outline: string; details: string[]; shadow: boolean };
+
+const cache = new Map<string, ShapeArt>();
+
+function build(shape: Shape, w: number, h: number): ShapeArt {
+  const r = Math.min(12, w / 4, h / 4);
   switch (shape) {
     case "ellipse":
-      return [gen.ellipse(w / 2, h / 2, w, h, o)];
+      return { outline: `M0 ${n1(h / 2)}A${n1(w / 2)} ${n1(h / 2)} 0 1 0 ${n1(w)} ${n1(h / 2)}A${n1(w / 2)} ${n1(h / 2)} 0 1 0 0 ${n1(h / 2)}Z`, details: [], shadow: true };
     case "diamond":
-      return [gen.polygon([[w / 2, 0], [w, h / 2], [w / 2, h], [0, h / 2]], o)];
+      return { outline: roundPoly([[w / 2, 0], [w, h / 2], [w / 2, h], [0, h / 2]], 9), details: [], shadow: true };
     case "triangle":
-      return [gen.polygon([[w / 2, 0], [w, h], [0, h]], o)];
+      return { outline: roundPoly([[w / 2, 0], [w, h], [0, h]], 9), details: [], shadow: true };
     case "hexagon":
-      return [gen.polygon([[w * 0.16, 0], [w * 0.84, 0], [w, h / 2], [w * 0.84, h], [w * 0.16, h], [0, h / 2]], o)];
+      return { outline: roundPoly([[w * 0.16, 0], [w * 0.84, 0], [w, h / 2], [w * 0.84, h], [w * 0.16, h], [0, h / 2]], 7), details: [], shadow: true };
     case "parallelogram":
-      return [gen.polygon([[w * 0.14, 0], [w, 0], [w * 0.86, h], [0, h]], o)];
+      return { outline: roundPoly([[w * 0.14, 0], [w, 0], [w * 0.86, h], [0, h]], 8), details: [], shadow: true };
     case "cylinder": {
       const e = Math.min(18, h * 0.32);
-      const body = `M 0 ${e / 2} L 0 ${h - e / 2} A ${w / 2} ${e / 2} 0 0 0 ${w} ${h - e / 2} L ${w} ${e / 2}`;
-      return [gen.path(body + ` A ${w / 2} ${e / 2} 0 0 0 0 ${e / 2} Z`, o), gen.ellipse(w / 2, e / 2, w, e, { ...o, seed: seed + 1 })];
+      const top = e / 2;
+      const outline = `M0 ${n1(top)}L0 ${n1(h - top)}A${n1(w / 2)} ${n1(top)} 0 0 0 ${n1(w)} ${n1(h - top)}L${n1(w)} ${n1(top)}A${n1(w / 2)} ${n1(top)} 0 0 0 0 ${n1(top)}Z`;
+      // the near rim of the lid
+      return { outline, details: [`M0 ${n1(top)}A${n1(w / 2)} ${n1(top)} 0 0 0 ${n1(w)} ${n1(top)}`], shadow: true };
     }
     case "cloud":
-      return [gen.path(cloudPath(w, h), o)];
+      return { outline: cloudPath(w, h), details: [], shadow: true };
     case "document": {
       const wv = Math.min(10, h * 0.18);
-      return [gen.path(`M 0 0 L ${w} 0 L ${w} ${h - wv} Q ${w * 0.75} ${h - wv * 2.4} ${w / 2} ${h - wv} T 0 ${h - wv} Z`, o)];
+      return {
+        outline: `M${n1(r)} 0L${n1(w - r)} 0Q${n1(w)} 0 ${n1(w)} ${n1(r)}L${n1(w)} ${n1(h - wv)}Q${n1(w * 0.75)} ${n1(h - wv * 2.4)} ${n1(w / 2)} ${n1(h - wv)}T0 ${n1(h - wv)}L0 ${n1(r)}Q0 0 ${n1(r)} 0Z`,
+        details: [],
+        shadow: true,
+      };
     }
     case "person": {
+      // a head and rounded shoulders above the name
       const cx = w / 2;
-      const s = { ...base(seed), strokeWidth: 2 };
-      return [
-        gen.circle(cx, 11, 20, s),
-        gen.line(cx, 21, cx, 40, { ...s, seed: seed + 1 }),
-        gen.line(cx - 15, 28, cx + 15, 28, { ...s, seed: seed + 2 }),
-        gen.line(cx, 40, cx - 12, 54, { ...s, seed: seed + 3 }),
-        gen.line(cx, 40, cx + 12, 54, { ...s, seed: seed + 4 }),
-      ];
+      const head = `M${n1(cx - 11)} 13A11 11 0 1 0 ${n1(cx + 11)} 13A11 11 0 1 0 ${n1(cx - 11)} 13Z`;
+      const body = `M${n1(cx - 21)} 54Q${n1(cx - 21)} 29 ${n1(cx)} 29Q${n1(cx + 21)} 29 ${n1(cx + 21)} 54Z`;
+      return { outline: head + body, details: [], shadow: false };
     }
-    case "note":
-      return [gen.path(`M 0 0 L ${w} 0 L ${w} ${h - 14} L ${w - 14} ${h} L 0 ${h} Z`, o), gen.line(w - 14, h, w - 12, h - 12, { ...base(seed + 1), strokeWidth: 1.4 })];
+    case "note": {
+      const fold = 14;
+      return { outline: roundPoly([[0, 0], [w, 0], [w, h - fold], [w - fold, h], [0, h]], 5), details: [`M${n1(w - fold)} ${n1(h - 1)}L${n1(w - fold + 1)} ${n1(h - fold + 1)}L${n1(w - 1)} ${n1(h - fold)}`], shadow: true };
+    }
     default:
-      return [gen.path(roundedRect(w, h), o)];
+      return { outline: roundRect(0, 0, w, h, r), details: [], shadow: true };
   }
 }
 
-/** Drawables for a shape at the origin, from cache when possible. */
-export function shapeDrawables(shape: Shape, w: number, h: number, fill: string | undefined, variant: number, style: FillStyle = "solid"): Drawable[] {
-  const rw = Math.max(8, Math.round(w / 4) * 4);
-  const rh = Math.max(8, Math.round(h / 4) * 4);
-  const key = `${shape}|${rw}|${rh}|${fill ?? "-"}|${style}|${variant % 3}`;
+/** A shape's outline and inner lines at this size, from the cache when possible. */
+export function shapeArt(shape: Shape, w: number, h: number): ShapeArt {
+  const key = `${shape}|${Math.round(w)}|${Math.round(h)}`;
   const hit = cache.get(key);
-  if (hit) {
-    cacheStats.hits++;
-    cache.delete(key); // refresh LRU position
-    cache.set(key, hit);
-    return scale(hit, w / rw, h / rh);
-  }
-  cacheStats.misses++;
-  const d = build(shape, rw, rh, fill, seedOf(key), style);
-  cache.set(key, d);
-  if (cache.size > LIMIT) cache.delete(cache.keys().next().value!);
-  return scale(d, w / rw, h / rh);
-}
-
-// Exact sizes differ from the cached (rounded) size by under 2 px; stretch to fit.
-function scale(ds: Drawable[], sx: number, sy: number): Drawable[] {
-  if (Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001) return ds;
-  return ds.map((d) => ({
-    ...d,
-    sets: d.sets.map((set) => ({
-      ...set,
-      ops: set.ops.map((op) => ({ ...op, data: op.data.map((v, i) => (i % 2 === 0 ? v * sx : v * sy)) })),
-    })),
-  }));
-}
-
-/** Pre-generate common sizes while the board is idle. */
-export function prewarm() {
-  const jobs: [Shape, number, number, string][] = [];
-  for (const shape of ["rect", "ellipse", "diamond"] as Shape[])
-    for (let w = 100; w <= 240; w += 20)
-      for (const h of [44, 48, 52, 68])
-        for (const c of ["blue", "green", "yellow", "violet"]) jobs.push([shape, w, h, FILLS[c]]);
-  const idle = (cb: () => void) => ("requestIdleCallback" in window ? (window as any).requestIdleCallback(cb) : setTimeout(cb, 30));
-  const run = () => {
-    const t = performance.now();
-    while (jobs.length && performance.now() - t < 8) {
-      const [s, w, h, f] = jobs.pop()!;
-      shapeDrawables(s, w, h, f, 0);
-    }
-    if (jobs.length) idle(run);
-  };
-  idle(run);
+  if (hit) return hit;
+  const art = build(shape, Math.max(8, w), Math.max(8, h));
+  cache.set(key, art);
+  if (cache.size > 400) cache.delete(cache.keys().next().value!);
+  return art;
 }
 
 /** Padding inside a shape so its label sits in the drawable area. */
@@ -196,9 +180,9 @@ export const SHAPE_PADDING: Record<Shape, string> = {
   triangle: "34px 34px 12px",
   hexagon: "14px 34px",
   parallelogram: "12px 34px",
-  cylinder: "26px 18px 14px",
+  cylinder: "24px 18px 14px",
   cloud: "24px 36px",
   document: "12px 18px 24px",
-  person: "60px 4px 2px",
+  person: "62px 4px 2px",
   note: "14px 18px 18px",
 };

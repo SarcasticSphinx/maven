@@ -1,27 +1,29 @@
-// The teaching board: an Excalidraw-style whiteboard that is drawn live.
+// The teaching board: a cozy, minimal whiteboard that is drawn live.
 //
-// * White canvas, dot grid that pans and zooms with the drawing.
+// * A warm paper board in the same family as the 3D scenes: soft cards with
+//   an ink outline and a little shadow, smooth arrows with pill labels, real
+//   3D library objects as icons. No grid, no clutter.
 // * Nodes are placed in 2D, diagram-style, and never move once placed.
-// * Everything is drawn on one pen timeline (see pen.ts): outlines traced,
-//   hatching sketched, labels hand-written glyph by glyph, arrows shaft first
-//   then head. Each item keeps its own SVG group, so a new step never redraws
-//   (or interrupts) what is already on the board.
-// * Shapes come from a cached template library (shapes.ts).
+// * Everything is drawn on one pen timeline (see pen.ts): outlines drawn then
+//   filled, words wiped in at reading pace, arrows line first then head and
+//   label. Each item keeps its own SVG group, so a new step never redraws (or
+//   interrupts) what is already on the board.
+// * Shapes come from a small cached library (shapes.ts).
 // * When the drawing outgrows the board, the board window grows; text is never
 //   shrunk. Past the screen's size the view follows the newest drawing.
 
 import { toPng } from "html-to-image";
 import katex from "katex";
-import rough from "roughjs";
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BoardItem } from "../lib/api";
-import { Pen, drawGroup, fadeIn, finishAll, fontReady, labelWidth, makeTip, reveal, revealIn, stroke, writeHtml, writeLabel } from "./pen";
-import { CYCLE, FILLS, INK, SHAPE_PADDING, STROKES, fillStyleOf, isShape, outlineKind, prewarm, shapeDrawables, type Shape } from "./shapes";
+import { Pen, boardFontsReady, drawGroup, drawShape, fadeIn, finishAll, makeTip, pillLabel, pillWidth, reveal, revealIn, stroke, typeHtml } from "./pen";
+import { CYCLE, FILLS, INK, PAPER, PATTERN_DEFS, RULE, SHAPE_PADDING, STROKES, fillStyleOf, isShape, outlineKind, roundRect, shapeArt, type Shape } from "./shapes";
 import { findIcon } from "./icons";
 import type { Model3D } from "./model3d";
 import "./iso/iso.css";
 import { iconMarkup } from "./iso/lucide";
 import { canvasMeasure, mountScene, type SceneHandle } from "./iso/render";
+import { stillObject } from "./iso/still";
 import { cardSize, modelFrom, solve } from "./iso/solve";
 import { describe as describeScene, type SceneIn } from "./iso/spec";
 
@@ -63,6 +65,15 @@ const hash = (s: string) => {
   for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return h;
 };
+/** The board's paper, for snapshots and knock-outs. */
+const BOARD_BG = "#f7f2ea";
+/** An SVG element with attributes, appended to `parent`. */
+function sv<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, parent?: Element): SVGElementTagNameMap[K] {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  parent?.appendChild(e);
+  return e;
+}
 const overlaps = (a: Rect, b: Rect, m = MARGIN) => a.x < b.x + b.w + m && a.x + a.w + m > b.x && a.y < b.y + b.h + m && a.y + a.h + m > b.y;
 const shapeOf = (it: BoardItem): Shape => (isShape(it.shape) ? it.shape : "rect");
 
@@ -214,8 +225,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
         width: Math.ceil(box.w),
         height: Math.ceil(box.h),
         pixelRatio: 2,
-        backgroundColor: "#ffffff",
-        filter: (n) => !(n instanceof HTMLElement && n.classList.contains("dots")),
+        backgroundColor: BOARD_BG,
         style: { transform: `translate(${-box.x}px, ${-box.y}px)`, transition: "none" },
       });
     },
@@ -364,7 +374,13 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
   const gapFor = (from: string, to: string) => {
     const a = arrows().find((x) => (resolve(x.from) === from && x.to === to) || (x.from === to && resolve(x.to) === from));
     const label = a?.text || a?.label;
-    return label ? Math.max(GAP_X, labelWidth(label, 16) + 44) : GAP_X;
+    return label ? Math.max(GAP_X, pillWidth(label) + 44) : GAP_X;
+  };
+
+  /** Vertical room below a parent: more when the arrow down to this item has a label (so the line still shows). */
+  const gapYFor = (from: string, to: string) => {
+    const a = arrows().find((x) => resolve(x.from) === from && x.to === to);
+    return a?.text || a?.label ? GAP_Y + 30 : GAP_Y;
   };
 
   const place = (id: string, w: number, h: number): Rect => {
@@ -373,7 +389,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
     const parents = [...new Set(arrows().filter((a) => a.to === id).map((a) => resolve(a.from)).filter((p): p is string => !!p && p !== id && inRegion(p)))].map((p) => ({ id: p, r: pos.current.get(p)! }));
     if (parents.length >= 2) {
       const cx = parents.reduce((s, p) => s + p.r.x + p.r.w / 2, 0) / parents.length;
-      return settle({ x: cx - w / 2, y: Math.max(...parents.map((p) => p.r.y + p.r.h)) + GAP_Y, w, h });
+      return settle({ x: cx - w / 2, y: Math.max(...parents.map((p) => p.r.y + p.r.h + gapYFor(p.id, id))), w, h });
     }
     if (parents.length === 1) {
       const P = parents[0].r;
@@ -383,7 +399,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
       const gx = gapFor(parents[0].id, id);
       if (!siblings.length) {
         if (P.x + P.w + gx + w <= RIGHT) return settle({ x: P.x + P.w + gx, y: P.y + P.h / 2 - h / 2, w, h });
-        return settle({ x: P.x + P.w / 2 - w / 2, y: P.y + P.h + GAP_Y, w, h });
+        return settle({ x: P.x + P.w / 2 - w / 2, y: P.y + P.h + gapYFor(parents[0].id, id), w, h });
       }
       const last = siblings[siblings.length - 1];
       if (last.x >= P.x + P.w) return settle({ x: last.x, y: last.y + last.h + GAP_Y * 0.6, w, h });
@@ -475,18 +491,13 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
     }
   };
 
-  /** Finish a label's animations at once (restored boards). */
-  const instant = (g: SVGGElement) => finishAll(g);
-
   const draw = () => {
     const bs = back.current;
     const fs = front.current;
     const frs = frames.current;
     const w = world.current;
     if (!bs || !fs || !w || !frs) return;
-    const rb = rough.svg(bs);
-    const rfr = rough.svg(frs);
-    const rf = rough.svg(fs);
+    if (!bs.querySelector("defs")) sv("defs", {}, bs).innerHTML = PATTERN_DEFS;
     const P = pen.current;
     const z = view.current.z;
     const get = (key?: string) => {
@@ -513,30 +524,30 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
     /** Trace an inline icon's strokes (Lucide icons are stroke-only). */
     const traceIcon = (root: Element, speed = 0.55) =>
       root.querySelectorAll<SVGGeometryElement>("svg.lucide > *").forEach((p) => stroke(P, p, speed, 50, 260));
+    /** A card: soft shadow and fill (faded in together), an ink outline (drawn), inner lines. */
+    const card = (g: SVGGElement, d: string, fill: string, live: boolean, o: { shadow?: boolean; texture?: string; details?: string[]; width?: number; stroke?: string } = {}) => {
+      const solid = sv("g", {}, g);
+      if (o.shadow !== false) sv("path", { d, fill: INK, transform: "translate(0 3)" }, solid);
+      sv("path", { d, fill }, solid);
+      if (o.texture) sv("path", { d, fill: `url(#bp-${o.texture})` }, solid);
+      const lines: SVGGeometryElement[] = [sv("path", { d, fill: "none", stroke: o.stroke ?? INK, "stroke-width": o.width ?? 1.8, "stroke-linejoin": "round" }, g)];
+      for (const dd of o.details ?? []) lines.push(sv("path", { d: dd, fill: "none", stroke: o.stroke ?? INK, "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round" }, g));
+      if (live) drawShape(P, lines, solid);
+    };
 
     for (const it of itemsRef.current) {
       const id = it.id!;
-      const seed = hash(id) % 2_000_000;
-      const ink = { seed, roughness: 1, bowing: 1, strokeWidth: 1.8 };
 
       if (it.type === "frame") {
         const fr = frameRect(id);
         if (!fr) continue;
         const k = fids.indexOf(id);
-        const tint = FILLS[it.color ?? CYCLE[k % CYCLE.length]] ?? FILLS.blue;
-        const col = STROKES[it.color ?? CYCLE[k % CYCLE.length]] ?? INK;
+        const c = it.color && FILLS[it.color] ? it.color : CYCLE[k % CYCLE.length];
         keepGroup(id, `${fr.x},${fr.y},${fr.w},${fr.h}`, frs, (g, live) => {
-          const bg = rfr.rectangle(fr.x, fr.y, fr.w, fr.h, { ...ink, stroke: col, strokeWidth: 1.6, fill: tint, fillStyle: "solid", roughness: 0.8 });
-          bg.setAttribute("opacity", "0.9");
-          bg.querySelectorAll("path").forEach((pth) => (pth.getAttribute("fill") ?? "none") !== "none" && pth.setAttribute("fill-opacity", "0.28"));
-          g.appendChild(bg);
-          if (live) drawGroup(P, g, col);
+          card(g, roundRect(fr.x, fr.y, fr.w, fr.h, 18), FILLS[c], live, { shadow: false, width: 1.5 });
+          (g.firstChild as SVGElement | null)?.setAttribute("opacity", "0.55");
           const title = it.text ?? "";
-          if (title) {
-            const lw = labelWidth(title, 19);
-            const lg = writeLabel(live ? P : new Pen(), g, title, fr.x + 22 + lw / 2, fr.y + 28, 19, col, false);
-            if (!live) instant(lg);
-          }
+          if (title) pillLabel(live ? P : null, g, title, fr.x + 22, fr.y + 26, { kind: "title", anchor: "start", color: STROKES[c] ?? INK });
         });
         continue;
       }
@@ -549,42 +560,46 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           const colour = it.color && FILLS[it.color] ? it.color : CYCLE[boxIndex % CYCLE.length];
           boxIndex++;
           const shape = shapeOf(it);
-          const fill = shape === "person" ? undefined : FILLS[colour];
           const style = fillStyleOf(it.fill);
+          const fill = shape === "person" || style === "none" ? PAPER : FILLS[colour];
           keepGroup(id, `${r.x},${r.y},${r.w},${r.h},${shape},${fill},${style}`, bs, (g, live) => {
             g.setAttribute("transform", `translate(${r.x} ${r.y})`);
-            for (const d of shapeDrawables(shape, r.w, r.h, fill, hash(id), style)) g.appendChild(rb.draw(d));
-            if (live) {
-              drawGroup(P, g, INK);
-              traceIcon(el);
-            }
+            const art = shapeArt(shape, r.w, r.h);
+            card(g, art.outline, fill, live, { shadow: art.shadow, details: art.details, texture: style === "solid" || style === "none" ? undefined : style });
+            if (live) traceIcon(el);
           });
         } else if (it.type === "table") {
           keepGroup(id, `${r.x},${r.y},${r.w},${r.h}`, bs, (g, live) => {
             const wr = w.getBoundingClientRect();
             const cells = [...el.querySelectorAll("td, th")].map((c) => c.getBoundingClientRect());
             if (!cells.length) return;
-            const xs = [...new Set(cells.flatMap((c) => [Math.round((c.left - wr.left) / z), Math.round((c.right - wr.left) / z)]))].sort((a, b) => a - b);
             const ys = [...new Set(cells.flatMap((c) => [Math.round((c.top - wr.top) / z), Math.round((c.bottom - wr.top) / z)]))].sort((a, b) => a - b);
+            const x0 = r.x;
+            const x1 = r.x + r.w;
+            const y0 = ys[0];
+            const y1 = ys[ys.length - 1];
             const head = Math.round((cells[0].bottom - wr.top) / z);
-            g.appendChild(rb.rectangle(xs[0], ys[0], xs[xs.length - 1] - xs[0], head - ys[0], { ...ink, stroke: "none", fill: FILLS.blue, fillStyle: "hachure", hachureGap: 5, fillWeight: 1.2 }));
-            for (const y of ys) g.appendChild(rb.line(xs[0], y, xs[xs.length - 1], y, { ...ink, stroke: INK, seed: seed + y }));
-            for (const x of xs) g.appendChild(rb.line(x, ys[0], x, ys[ys.length - 1], { ...ink, stroke: INK, seed: seed + x }));
-            if (live) drawGroup(P, g, INK);
+            const outline = roundRect(x0, y0, x1 - x0, y1 - y0, 12);
+            const solid = sv("g", {}, g);
+            sv("path", { d: outline, fill: INK, transform: "translate(0 3)" }, solid);
+            sv("path", { d: outline, fill: PAPER }, solid);
+            // the header row, tinted, inside the card's rounded top
+            const clip = `bclip-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+            sv("clipPath", { id: clip }, solid).appendChild(sv("path", { d: outline }));
+            sv("rect", { x: x0, y: y0, width: x1 - x0, height: head - y0, fill: FILLS.blue, "clip-path": `url(#${clip})` }, solid);
+            const lines: SVGGeometryElement[] = [sv("path", { d: outline, fill: "none", stroke: INK, "stroke-width": 1.7 }, g)];
+            for (const y of ys.slice(1, -1)) lines.push(sv("path", { d: `M${x0 + 1} ${y}H${x1 - 1}`, stroke: y === head ? INK : RULE, "stroke-width": y === head ? 1.4 : 1 }, g));
+            if (live) drawShape(P, lines, solid, 2.2);
           });
         } else if (it.type === "graph" && !drawn.current.has(id)) {
           drawn.current.add(id);
-          el.querySelectorAll<SVGPathElement>("svg path").forEach((p) => stroke(P, p, 1.4, 120, 900));
+          el.querySelectorAll<SVGPathElement>("svg path.g-line").forEach((p) => stroke(P, p, 1.4, 120, 900));
+          el.querySelectorAll<SVGElement>("svg .g-dots").forEach((d) => fadeIn(P, d, 160));
         } else if (it.type === "icon" && !drawn.current.has(id)) {
-          // A coloured disc pops in, then the icon is traced on it.
+          // The little object (or tile) pops in, then its name appears.
           drawn.current.add(id);
-          const disc = el.querySelector<HTMLElement>(".icon-badge");
-          if (restored.current.has(id)) {
-            /* already there */
-          } else {
-            if (disc) fadeIn(P, disc, 180);
-            traceIcon(el);
-          }
+          const art = el.querySelector<HTMLElement>(".icon-art, .icon-tile");
+          if (!restored.current.has(id) && art) fadeIn(P, art, 240);
         } else if (it.type === "code" && !drawn.current.has(id)) {
           drawn.current.add(id);
           if (!restored.current.has(id)) {
@@ -594,29 +609,28 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
             const note = el.querySelector<HTMLElement>(".code-note");
             if (note) revealIn(P, note, 400);
           }
-          written.current.add(id); // typed, not hand-written
+          written.current.add(id); // typed in, line by line
         } else if (it.type === "sequence" && !drawn.current.has(id)) {
-          // Actors (icon, then name), lifelines, then each message in order.
+          // Actors first, then each message in order with its label.
           drawn.current.add(id);
           written.current.add(id);
           // Re-sent with more messages: what was already drawn reappears at
           // once and only the new messages are drawn live.
           const done = restored.current.has(id) ? Infinity : seqDone.current.get(id) ?? 0;
           const fresh = done === 0;
-          if (fresh) traceIcon(el, 0.7);
-          inks.current.get(id)?.remove();
-          const g0 = writeHtml(fresh ? P : new Pen(), el, w, fs, z, !fresh);
-          if (g0) inks.current.set(id, g0);
+          if (fresh) {
+            el.querySelectorAll<HTMLElement>(".seq-actor").forEach((a) => fadeIn(P, a, 200));
+            const cap = el.querySelector<HTMLElement>(".graph-label");
+            if (cap) typeHtml(P, cap);
+          }
           const parts = [...el.querySelectorAll<SVGGElement>("g[data-part]")];
           parts.forEach((g, k) => {
             const live = k >= done;
             const col = g.dataset.color || INK;
+            g.querySelectorAll(".b-label").forEach((l) => l.remove());
             if (live) drawGroup(P, g, col);
             const label = g.dataset.label;
-            if (label) {
-              const lg = writeLabel(live ? P : new Pen(), g, label, Number(g.dataset.x), Number(g.dataset.y), 14.5, g.dataset.kind === "note" ? INK : col);
-              if (!live) instant(lg);
-            }
+            if (label) pillLabel(live ? P : null, g, label, Number(g.dataset.x), Number(g.dataset.y), { kind: g.dataset.kind === "note" ? "plain" : "pill" });
           });
           seqDone.current.set(id, parts.length);
           if (Number.isFinite(done)) P.pause(120);
@@ -646,17 +660,14 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
             host.__m3d?.start(instantly);
           }, Math.max(0, at - performance.now()));
         }
-        // Then the words, by hand.
+        // Then the words, at reading pace.
         if (!written.current.has(id)) {
           written.current.add(id);
           if (it.type === "formula") reveal(P, el);
-          else if (it.type === "icon" && !it.text) {
-            /* nothing to write */
-          }
-          else if (it.type !== "graph" || it.text) {
-            const g = writeHtml(P, el, w, fs, z, restored.current.has(id));
-            if (g) inks.current.set(id, g);
-          }
+          else if (it.type === "icon") {
+            const name = el.querySelector<HTMLElement>(".icon-label");
+            if (name) typeHtml(P, name, restored.current.has(id));
+          } else if (it.type !== "graph" || it.text) typeHtml(P, el, restored.current.has(id));
           P.pause(90);
         }
         continue;
@@ -665,18 +676,15 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
       if (it.type === "group") {
         const members = (it.targets ?? []).map((t) => get(t)).filter((m): m is NonNullable<typeof m> => !!m);
         if (!members.length) continue;
-        const x0 = Math.min(...members.map((m) => m.r.x)) - 18;
+        const x0 = Math.min(...members.map((m) => m.r.x)) - 20;
         const y0 = Math.min(...members.map((m) => m.r.y)) - 26;
-        const x1 = Math.max(...members.map((m) => m.r.x + m.r.w)) + 18;
-        const y1 = Math.max(...members.map((m) => m.r.y + m.r.h)) + 18;
+        const x1 = Math.max(...members.map((m) => m.r.x + m.r.w)) + 20;
+        const y1 = Math.max(...members.map((m) => m.r.y + m.r.h)) + 20;
         const col = STROKES[it.color ?? "gray"] ?? STROKES.gray;
         keepGroup(id, `${x0},${y0},${x1},${y1}`, bs, (g, live) => {
-          g.appendChild(rb.rectangle(x0, y0, x1 - x0, y1 - y0, { ...ink, stroke: col, strokeWidth: 1.4, strokeLineDash: [9, 7], roughness: 1.2 }));
-          if (live) drawGroup(P, g, col);
-          if (it.text) {
-            const lg = writeLabel(live ? P : new Pen(), g, it.text, x0 + 16 + it.text.length * 3.6, y0, 15, col);
-            if (!live) instant(lg);
-          }
+          const line = sv("path", { d: roundRect(x0, y0, x1 - x0, y1 - y0, 16), fill: "none", stroke: col, "stroke-width": 1.5, "stroke-dasharray": "7 6", "stroke-linecap": "round", opacity: 0.85 }, g);
+          if (live) stroke(P, line, 1.6, 200, 1000);
+          if (it.text) pillLabel(live ? P : null, g, it.text, x0 + 18, y0, { kind: "caps", anchor: "start", color: col, fill: BOARD_BG });
         });
         continue;
       }
@@ -687,47 +695,62 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
         if (!a || !b || a.id === b.id) continue;
         const wire = a.item.type === "frame" || b.item.type === "frame";
         const col = STROKES[it.color ?? (wire ? "violet" : "black")] ?? INK;
+        const dash: Record<string, string> = it.dashed ? { "stroke-dasharray": "7 6" } : {};
         if (wire) {
-          // Panels are joined by a sagging wire with a plug at each end.
+          // Panels are joined by a soft sagging wire with a plug at each end.
           keepGroup(id, `${a.r.x},${a.r.y},${a.r.w},${a.r.h}>${b.r.x},${b.r.y},${b.r.w},${b.r.h}`, frs, (g, live) => {
             const right = b.r.x > a.r.x;
             const y = Math.min(a.r.y + 120, a.r.y + a.r.h / 2);
             const p0: [number, number] = [right ? a.r.x + a.r.w : a.r.x, y];
             const p1: [number, number] = [right ? b.r.x : b.r.x + b.r.w, Math.min(b.r.y + 120, b.r.y + b.r.h / 2)];
-            // A gentle sag, a plug socket at each end, and a chevron mid-wire for direction.
             const mid: [number, number] = [(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2 + 26];
-            const o = { ...ink, stroke: col, strokeWidth: 3, roughness: 0.6, ...(it.dashed ? { strokeLineDash: [10, 8] } : {}) };
-            g.appendChild(rfr.curve([p0, mid, p1], o));
-            for (const pt of [p0, p1]) g.appendChild(rfr.circle(pt[0], pt[1], 11, { ...o, strokeWidth: 2.4, fill: col, fillStyle: "solid", strokeLineDash: undefined }));
-            const dir = right ? 1 : -1;
-            for (const d of [-1, 1]) g.appendChild(rfr.line(mid[0] + 6 * dir, mid[1], mid[0] - 6 * dir, mid[1] + 8 * d, { ...o, strokeWidth: 2.6, strokeLineDash: undefined }));
-            if (live) drawGroup(P, g, col);
-            const label = it.text || it.label;
-            if (label) {
-              const lg = writeLabel(live ? P : new Pen(), g, label, mid[0], mid[1] - 22, 16, col);
-              if (!live) instant(lg);
+            const c: [number, number] = [2 * mid[0] - (p0[0] + p1[0]) / 2, 2 * mid[1] - (p0[1] + p1[1]) / 2];
+            const line = sv("path", { d: `M${p0[0]} ${p0[1]}Q${c[0]} ${c[1]} ${p1[0]} ${p1[1]}`, fill: "none", stroke: col, "stroke-width": 2.6, "stroke-linecap": "round", ...dash }, g);
+            const plugs = sv("g", {}, g);
+            for (const pt of [p0, p1]) sv("circle", { cx: pt[0], cy: pt[1], r: 5.5, fill: col, stroke: PAPER, "stroke-width": 2 }, plugs);
+            if (live) {
+              stroke(P, line, 1.3, 200, 1000);
+              fadeIn(P, plugs, 160);
             }
+            const label = it.text || it.label;
+            if (label) pillLabel(live ? P : null, g, label, mid[0], mid[1] - 18);
           });
           continue;
         }
         keepGroup(id, `${a.id}:${a.r.x},${a.r.y},${a.r.w},${a.r.h}>${b.id}:${b.r.x},${b.r.y},${b.r.w},${b.r.h}`, fs, (g, live) => {
           const geo = route(a, b, [...pos.current.entries()].filter(([k]) => k !== a.id && k !== b.id).map(([, r]) => r));
-          const o = { ...ink, stroke: col, ...(it.dashed ? { strokeLineDash: [8, 7] } : {}) };
-          g.appendChild(geo.curve ? rf.curve([geo.p0, geo.curve, geo.p1], o) : rf.line(geo.p0[0], geo.p0[1], geo.p1[0], geo.p1[1], o));
-          const heads = (tip: [number, number], ang: number) => {
-            for (const d of [-0.45, 0.45]) g.appendChild(rf.line(tip[0], tip[1], tip[0] - 13 * Math.cos(ang + d), tip[1] - 13 * Math.sin(ang + d), { ...o, strokeLineDash: undefined }));
+          // stop the line under the arrowhead, so the tip stays sharp
+          const back = (tip: [number, number], ang: number, k = 7): [number, number] => [tip[0] - k * Math.cos(ang), tip[1] - k * Math.sin(ang)];
+          const e1 = back(geo.p1, geo.angEnd);
+          const e0 = it.both ? back(geo.p0, geo.angStart) : geo.p0;
+          const d = geo.curve ? `M${e0[0]} ${e0[1]}Q${2 * geo.curve[0] - (geo.p0[0] + geo.p1[0]) / 2} ${2 * geo.curve[1] - (geo.p0[1] + geo.p1[1]) / 2} ${e1[0]} ${e1[1]}` : `M${e0[0]} ${e0[1]}L${e1[0]} ${e1[1]}`;
+          const line = sv("path", { d, fill: "none", stroke: col, "stroke-width": 1.9, "stroke-linecap": "round", ...dash }, g);
+          const heads = sv("g", {}, g);
+          const head = (tip: [number, number], ang: number) => {
+            const L = 11;
+            const Wd = 5.6;
+            const bx = tip[0] - L * Math.cos(ang);
+            const by = tip[1] - L * Math.sin(ang);
+            const px = -Math.sin(ang) * Wd;
+            const py = Math.cos(ang) * Wd;
+            sv("path", { d: `M${tip[0]} ${tip[1]}L${bx + px} ${by + py}L${bx - px} ${by - py}Z`, fill: col, stroke: col, "stroke-width": 1.6, "stroke-linejoin": "round" }, heads);
           };
-          heads(geo.p1, geo.angEnd);
-          if (it.both) heads(geo.p0, geo.angStart);
-          if (live) drawGroup(P, g, col);
+          head(geo.p1, geo.angEnd);
+          if (it.both) head(geo.p0, geo.angStart);
+          if (live) {
+            stroke(P, line, 1.25, 160, 1000);
+            fadeIn(P, heads, 120);
+          }
           const label = it.text || it.label;
           if (label) {
-            // Centred on the line when it fits; otherwise just above a mostly-horizontal arrow.
+            // On the line when the line still shows around it; otherwise above a
+            // flat arrow, or beside a short upright one.
             const len = Math.hypot(geo.p1[0] - geo.p0[0], geo.p1[1] - geo.p0[1]);
             const flat = Math.abs(geo.p1[1] - geo.p0[1]) < Math.abs(geo.p1[0] - geo.p0[0]);
-            const fits = !flat || labelWidth(label, 16) + 16 < len;
-            const lg = writeLabel(live ? P : new Pen(), g, label, geo.mid[0], fits ? geo.mid[1] : geo.mid[1] - 16, 16, INK);
-            if (!live) instant(lg);
+            const pw = pillWidth(label);
+            if (flat) pillLabel(live ? P : null, g, label, geo.mid[0], pw + 30 < len ? geo.mid[1] : geo.mid[1] - 18);
+            else if (len >= 64) pillLabel(live ? P : null, g, label, geo.mid[0], geo.mid[1]);
+            else pillLabel(live ? P : null, g, label, geo.mid[0] + pw / 2 + 9, geo.mid[1]);
           }
           if (live) P.pause(60);
         });
@@ -759,29 +782,27 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
         const kind = it.type === "highlight" ? "underline" : it.type; // highlights are drawn as underlines
         const col =
           kind === "underline"
-            ? STROKES[it.color ?? "blue"] ?? STROKES.blue
+            ? STROKES[it.color ?? "orange"] ?? STROKES.orange
             : it.type === "check"
               ? STROKES.green
               : it.type === "circle"
                 ? STROKES[it.color ?? "red"] ?? STROKES.red
                 : STROKES.red;
         keepGroup(id, key, fs, (g, live) => {
-          const o = { ...ink, stroke: col, strokeWidth: it.type === "circle" ? 2 : 2.6 };
-          const cx = tr.x + tr.w / 2;
+          const o = { fill: "none", stroke: col, "stroke-width": it.type === "circle" ? 2.2 : 2.8, "stroke-linecap": "round", "stroke-linejoin": "round" };
           const cy = tr.y + tr.h / 2;
-          if (it.type === "circle") g.appendChild(rf.ellipse(cx, cy, tr.w + 34, tr.h + 26, o));
-          else if (kind === "underline") g.appendChild(rf.line(tr.x + 4, tr.y + tr.h + 3, tr.x + tr.w - 4, tr.y + tr.h + 6, o));
-          else if (it.type === "cross_out") g.appendChild(rf.line(tr.x - 4, cy + 6, tr.x + tr.w + 4, cy - 6, o));
+          const marks: SVGGeometryElement[] = [];
+          if (it.type === "circle") marks.push(sv("path", { d: roundRect(tr.x - 10, tr.y - 8, tr.w + 20, tr.h + 16, 16), ...o }, g));
+          else if (kind === "underline") marks.push(sv("path", { d: `M${tr.x + 3} ${tr.y + tr.h + 5}L${tr.x + tr.w - 3} ${tr.y + tr.h + 5}`, ...o }, g));
+          else if (it.type === "cross_out") marks.push(sv("path", { d: `M${tr.x - 4} ${cy + 5}L${tr.x + tr.w + 4} ${cy - 5}`, ...o }, g));
           else if (it.type === "check") {
             const x = tr.x + tr.w + 12;
-            g.appendChild(rf.line(x, cy, x + 7, cy + 9, o));
-            g.appendChild(rf.line(x + 7, cy + 9, x + 22, cy - 12, { ...o, seed: seed + 1 }));
+            marks.push(sv("path", { d: `M${x} ${cy}L${x + 7} ${cy + 8}L${x + 21} ${cy - 11}`, ...o }, g));
           } else if (it.type === "mark") {
             const x = tr.x + tr.w + 12;
-            g.appendChild(rf.line(x, cy - 9, x + 18, cy + 9, o));
-            g.appendChild(rf.line(x + 18, cy - 9, x, cy + 9, { ...o, seed: seed + 1 }));
+            marks.push(sv("path", { d: `M${x} ${cy - 8}L${x + 16} ${cy + 8}M${x + 16} ${cy - 8}L${x} ${cy + 8}`, ...o }, g));
           }
-          if (live) drawGroup(P, g, col);
+          if (live) for (const m of marks) stroke(P, m, 1.1, 160, 700);
         });
       }
     }
@@ -799,7 +820,6 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
 
   useLayoutEffect(relayout, [items]);
   useEffect(() => {
-    prewarm();
     if (front.current && !pen.current.tip) pen.current.tip = makeTip(front.current);
     const vp = viewport.current;
     if (!vp) return;
@@ -807,7 +827,8 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
       if (!manual.current) fit(false);
     });
     ro.observe(vp);
-    void Promise.all([document.fonts?.ready, fontReady]).then(() => relayout());
+    // Sizes and label widths depend on the board's fonts: lay out again once they're in.
+    void Promise.all([document.fonts?.ready, boardFontsReady]).then(() => relayout());
     return () => ro.disconnect();
   }, []);
 
@@ -815,7 +836,6 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
   return (
     <div className="canvas" ref={viewport} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}>
       <div className="world" ref={world}>
-        <div className="dots" />
         <svg className="layer frames" ref={frames} width="1" height="1" />
         <svg className="layer back" ref={back} width="1" height="1" />
         {nodes.map((it) => (
@@ -957,48 +977,50 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
     : {};
   const askCls = onAsk ? " askable" : "";
 
-  // Sequence diagram body: lifelines and messages as rough.js groups, in order.
-  // Labels are written by the canvas when the pen reaches each message.
+  // Sequence diagram body: dashed lifelines, then each message as a clean
+  // arrow (its label is added by the canvas when the pen reaches it).
   const seq = item.type === "sequence" ? sequenceGeometry(item) : null;
   useLayoutEffect(() => {
     if (!seq || !seqRef.current) return;
     const s = seqRef.current;
     s.replaceChildren();
-    const rc = rough.svg(s);
-    const seed = hash(item.id!) % 2_000_000;
-    const life = document.createElementNS(SVG, "g") as SVGGElement;
-    life.dataset.part = "life";
-    life.dataset.color = "#868e96";
-    for (const x of seq.xs) life.appendChild(rc.line(x, 0, x, seq.H, { seed: seed + x, stroke: "#868e96", strokeWidth: 1.2, strokeLineDash: [6, 6], roughness: 0.6 }));
-    s.appendChild(life);
-    seq.msgs.forEach((m, k) => {
-      const g = document.createElementNS(SVG, "g") as SVGGElement;
+    const life = sv("g", {}, s);
+    for (const x of seq.xs) sv("path", { d: `M${x} 0V${seq.H}`, stroke: RULE, "stroke-width": 1.4, "stroke-dasharray": "4 5", "stroke-linecap": "round" }, life);
+    seq.msgs.forEach((m) => {
+      const g = sv("g", {}, s);
       g.dataset.part = "msg";
       const col = STROKES[m.color ?? "black"] ?? INK;
       g.dataset.color = col;
-      const o = { seed: seed + 100 + k, stroke: col, strokeWidth: 1.9, roughness: 0.8, ...(m.dashed ? { strokeLineDash: [7, 6] } : {}) };
+      const line = { fill: "none", stroke: col, "stroke-width": 1.9, "stroke-linecap": "round", "stroke-linejoin": "round", ...(m.dashed ? { "stroke-dasharray": "7 6" } : {}) };
+      const head = (tx: number, ty: number, ang: number) => {
+        const bx = tx - 10.5 * Math.cos(ang);
+        const by = ty - 10.5 * Math.sin(ang);
+        const px = -Math.sin(ang) * 5.2;
+        const py = Math.cos(ang) * 5.2;
+        sv("path", { d: `M${tx} ${ty}L${bx + px} ${by + py}L${bx - px} ${by - py}Z`, fill: col, stroke: col, "stroke-width": 1.5, "stroke-linejoin": "round" }, g);
+      };
       if (m.note) {
+        // a sticky note over the lifeline
         g.dataset.kind = "note";
         g.dataset.color = INK;
-        g.appendChild(rc.rectangle(m.x1 - m.w / 2, m.y - 15, m.w, 30, { ...o, stroke: INK, fill: FILLS.yellow, fillStyle: "solid", strokeWidth: 1.3 }));
+        sv("path", { d: roundRect(m.x1 - m.w / 2, m.y - 15, m.w, 30, 8), fill: FILLS.yellow, stroke: INK, "stroke-width": 1.4 }, g);
         g.dataset.label = m.note;
         g.dataset.x = String(m.x1);
         g.dataset.y = String(m.y);
       } else if (m.x1 === m.x2) {
         // Message to itself: a small loop on the right.
         const x = m.x1;
-        g.appendChild(rc.curve([[x, m.y - 6], [x + 42, m.y - 2], [x + 42, m.y + 14], [x + 4, m.y + 16]], o));
-        for (const d of [-0.5, 0.5]) g.appendChild(rc.line(x + 4, m.y + 16, x + 4 + 11 * Math.cos(d), m.y + 16 + 11 * Math.sin(d) - 1, { ...o, strokeLineDash: undefined }));
-        if (m.text) Object.assign(g.dataset, { label: m.text, x: String(x + 46 + Math.min(80, m.text.length * 3.6)), y: String(m.y - 10) });
+        sv("path", { d: `M${x + 3} ${m.y - 6}C${x + 44} ${m.y - 6} ${x + 44} ${m.y + 16} ${x + 9} ${m.y + 16}`, ...line }, g);
+        head(x + 3, m.y + 16, Math.PI);
+        if (m.text) Object.assign(g.dataset, { label: m.text, x: String(x + 50 + pillWidth(m.text) / 2), y: String(m.y + 5) });
       } else {
         const dir = m.x2 > m.x1 ? 1 : -1;
         const a = m.x1 + dir * 6;
         const b = m.x2 - dir * 6;
-        g.appendChild(rc.line(a, m.y, b, m.y, o));
-        for (const d of [-0.42, 0.42]) g.appendChild(rc.line(b, m.y, b - dir * 12 * Math.cos(d), m.y - 12 * Math.sin(d), { ...o, strokeLineDash: undefined }));
-        if (m.text) Object.assign(g.dataset, { label: m.text, x: String((a + b) / 2), y: String(m.y - 13) });
+        sv("path", { d: `M${a} ${m.y}L${b - dir * 7} ${m.y}`, ...line }, g);
+        head(b, m.y, dir > 0 ? 0 : Math.PI);
+        if (m.text) Object.assign(g.dataset, { label: m.text, x: String((a + b) / 2), y: String(m.y - 15) });
       }
-      s.appendChild(g);
     });
   }, [item]);
 
@@ -1007,34 +1029,52 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
     if (item.type !== "graph" || !graphRef.current) return;
     const s = graphRef.current;
     s.replaceChildren();
-    const rc = rough.svg(s);
     const W = 220,
       H = 130,
       P = 16;
-    const seed = hash(item.id!) % 2_000_000;
-    s.appendChild(rc.line(P, H - P, W - 6, H - P, { seed, stroke: INK, roughness: 1 }));
-    s.appendChild(rc.line(P, H - P, P, 6, { seed: seed + 1, stroke: INK, roughness: 1 }));
-    const pts = (item.points ?? []).filter((p) => Array.isArray(p) && p.length === 2);
+    // soft axes, then the line through the real points (a smooth curve), with dots
+    sv("path", { d: `M${P} 6V${H - P}H${W - 6}`, class: "g-line", fill: "none", stroke: INK, "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round" }, s);
+    const pts = (item.points ?? []).filter((p) => Array.isArray(p) && p.length === 2 && p.every((v) => Number.isFinite(Number(v))));
     if (pts.length >= 2) {
-      const xs = pts.map((p) => p[0]);
-      const ys = pts.map((p) => p[1]);
+      const xs = pts.map((p) => Number(p[0]));
+      const ys = pts.map((p) => Number(p[1]));
       const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-      const sx = (x: number) => P + ((x - x0) / (x1 - x0 || 1)) * (W - P - 14);
-      const sy = (y: number) => H - P - ((y - y0) / (y1 - y0 || 1)) * (H - P - 14);
-      s.appendChild(rc.curve(pts.map(([x, y]) => [sx(x), sy(y)] as [number, number]), { seed: seed + 2, stroke: STROKES[item.color ?? "blue"] ?? STROKES.blue, strokeWidth: 2.4, roughness: 0.9 }));
+      const sx = (x: number) => P + 6 + ((x - x0) / (x1 - x0 || 1)) * (W - P - 20);
+      const sy = (y: number) => H - P - 6 - ((y - y0) / (y1 - y0 || 1)) * (H - P - 20);
+      const q = xs.map((x, i) => [sx(x), sy(ys[i])] as [number, number]);
+      // Catmull-Rom through the points, as cubic Béziers
+      let d = `M${q[0][0]} ${q[0][1]}`;
+      for (let i = 0; i < q.length - 1; i++) {
+        const p0 = q[Math.max(0, i - 1)];
+        const p1 = q[i];
+        const p2 = q[i + 1];
+        const p3 = q[Math.min(q.length - 1, i + 2)];
+        d += `C${p1[0] + (p2[0] - p0[0]) / 6} ${p1[1] + (p2[1] - p0[1]) / 6} ${p2[0] - (p3[0] - p1[0]) / 6} ${p2[1] - (p3[1] - p1[1]) / 6} ${p2[0]} ${p2[1]}`;
+      }
+      const col = STROKES[item.color ?? "blue"] ?? STROKES.blue;
+      sv("path", { d, class: "g-line", fill: "none", stroke: col, "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round" }, s);
+      const dots = sv("g", { class: "g-dots" }, s);
+      for (const [x, y] of q) sv("circle", { cx: x, cy: y, r: 3.6, fill: PAPER, stroke: col, "stroke-width": 2 }, dots);
     }
   }, [item]);
 
   const ink = item.type === "write" && item.color && STROKES[item.color] ? { color: STROKES[item.color] } : {};
 
   if (item.type === "icon") {
-    const Ico = findIcon(item.icon) ?? findIcon(item.text);
-    const col = item.color && STROKES[item.color] ? item.color : "blue";
+    // The scene library's own little 3D object (database, laptop, attacker…),
+    // or a soft tile with a line icon when the library has none.
+    const col = item.color && FILLS[item.color] ? item.color : undefined;
+    const still = stillObject(item.icon, 78, iconMarkup, col) ?? stillObject(item.text, 78, iconMarkup, col);
+    const Ico = still ? null : findIcon(item.icon) ?? findIcon(item.text);
     return (
       <div ref={refFn} data-id={item.id} className={`node icon-item${askCls}`} {...ask}>
-        <div className="icon-badge" style={{ background: FILLS[col] }}>
-          {Ico ? <Ico size={42} color={STROKES[col]} strokeWidth={1.9} /> : <span className="icon-missing">?</span>}
-        </div>
+        {still ? (
+          <div className="icon-art" style={{ width: still.w, height: still.h }} dangerouslySetInnerHTML={{ __html: still.svg }} />
+        ) : (
+          <div className="icon-tile" style={{ background: FILLS[col ?? "blue"] }}>
+            {Ico ? <Ico size={30} color={INK} strokeWidth={1.9} /> : <span className="icon-missing">?</span>}
+          </div>
+        )}
         {item.text && <div className="icon-label">{item.text}</div>}
       </div>
     );
@@ -1062,13 +1102,18 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
       <div ref={refFn} data-id={item.id} className={`node sequence${askCls}`} style={{ width: seq.W }} {...ask}>
         <div className="seq-head">
           {seq.actors.map((a, i) => {
-            const Ico = findIcon(a.icon) ?? findIcon(a.name) ?? findIcon("user");
-            const col = a.color && STROKES[a.color] ? a.color : CYCLE[i % CYCLE.length];
+            const col = a.color && FILLS[a.color] ? a.color : undefined;
+            const still = stillObject(a.icon, 50, iconMarkup, col) ?? stillObject(a.name, 50, iconMarkup, col);
+            const Ico = still ? null : findIcon(a.icon) ?? findIcon(a.name) ?? findIcon("user");
             return (
               <div key={i} className="seq-actor" style={{ width: seq.colW }}>
-                <div className="icon-badge small" style={{ background: FILLS[col] }}>
-                  {Ico && <Ico size={28} color={STROKES[col]} strokeWidth={1.9} />}
-                </div>
+                {still ? (
+                  <div className="icon-art small" style={{ width: still.w, height: still.h }} dangerouslySetInnerHTML={{ __html: still.svg }} />
+                ) : (
+                  <div className="icon-tile small" style={{ background: FILLS[col ?? CYCLE[i % CYCLE.length]] }}>
+                    {Ico && <Ico size={22} color={INK} strokeWidth={1.9} />}
+                  </div>
+                )}
                 <div className="seq-name">{a.name}</div>
               </div>
             );
@@ -1146,11 +1191,11 @@ function sequenceGeometry(item: BoardItem) {
     return i;
   };
   // Columns wide enough that every message label fits between its two lifelines.
-  let colW = Math.max(132, ...actors.map((a) => a.name.length * 9 + 40));
+  let colW = Math.max(132, ...actors.map((a) => pillWidth(a.name, "plain") + 40));
   for (const st of (item.steps ?? []).slice(0, 14)) {
     if (st.note || !st.text) continue;
     const span = Math.abs(col(st.to) - col(st.from)) || 1;
-    colW = Math.max(colW, (labelWidth(st.text, 14.5) + 34) / span);
+    colW = Math.max(colW, (pillWidth(st.text) + 30) / span);
   }
   colW = Math.min(colW, 300);
   const xs = actors.map((_, i) => i * colW + colW / 2);

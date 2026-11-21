@@ -4,8 +4,8 @@ body { font-family: "Geist Variable", -apple-system, system-ui, sans-serif; lett
 #root { height: 100%; }
 .card {
   position: fixed; inset: 0; display: flex; flex-direction: column;
-  background: #faf9f5; border-radius: 14px; overflow: hidden; color: #1f1e1d;
-  border: 1px solid rgba(31, 30, 29, 0.12);
+  background: #f3eee5; border-radius: 16px; overflow: hidden; color: #1f1d1b;
+  border: 1px solid rgba(31, 29, 27, 0.11);
 }
 
 /* header */
@@ -17,45 +17,42 @@ body { font-family: "Geist Variable", -apple-system, system-ui, sans-serif; lett
 .crumb:hover { background: rgba(31,30,29,.05); color: #1f1e1d; }
 .crumb.cur { color: #1f1e1d; font-family: "Source Serif 4 Variable", Georgia, serif; font-size: 14.5px; font-weight: 500; }
 .sep { color: #b5b3ab; flex-shrink: 0; }
-.chip { font-size: 11px; color: #8a8880; white-space: nowrap; font-family: "Geist Mono Variable", ui-monospace, monospace; padding: 0 4px; }
+.chip { font-size: 10.5px; color: #8c8478; white-space: nowrap; font-family: "Geist Mono Variable", ui-monospace, monospace; padding: 0 4px; opacity: 0; transition: opacity .2s; }
+.header:hover .chip { opacity: 1; }
 .close { display: grid; place-items: center; border: 0; background: transparent; color: #73726c; width: 28px; height: 28px; border-radius: 8px; }
 .close:hover { background: rgba(31,30,29,.06); color: #1f1e1d; }
-.banner { margin: 0 10px 6px; padding: 6px 10px; font-size: 12px; border-radius: 9px; background: #f0eee6; color: #3d3c38; }
+.banner { margin: 0 10px 6px; padding: 6px 10px; font-size: 12px; border-radius: 10px; background: #ebe4d8; color: #4a4540; }
 
-/* board: Excalidraw-style whiteboard */
-.board { position: relative; flex: 1; margin: 0 8px; border-radius: 11px; background: #ffffff; border: 1px solid rgba(31,30,29,.09); overflow: hidden; min-height: 0; }
-.canvas { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; background: #ffffff; }
+/* board: warm paper, the same family as the 3D scenes */
+.board { position: relative; flex: 1; margin: 0 8px; border-radius: 14px; background: radial-gradient(140% 110% at 50% 35%, #fbf8f2 0%, #f6f0e7 72%); border: 1px solid rgba(31,29,27,.07); overflow: hidden; min-height: 0; }
+.canvas { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; background: transparent; }
 .canvas.panning { cursor: grabbing; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
-.dots { position: absolute; left: -4000px; top: -4000px; width: 8000px; height: 8000px; pointer-events: none;
-  background-image: radial-gradient(circle, #c5c9d2 1.15px, transparent 1.5px); background-size: 22px 22px; }
 .layer { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .layer.back { z-index: 0; }
 .layer.front { z-index: 2; }
 .node { position: absolute; left: 0; top: 0; z-index: 1; visibility: hidden; cursor: text; user-select: text; width: max-content;
-  font-family: "Excalifont Ink", "Excalifont", "Kalam", cursive; color: #1e1e1e; line-height: 1.26; white-space: normal; overflow-wrap: break-word;
-  /* Plain letters, as the pen draws them: no ligatures or alternates. */
-  font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0, "calt" 0, "dlig" 0; letter-spacing: 0; }
+  font-family: "Geist Variable", "Geist", -apple-system, system-ui, sans-serif; color: #1f1d1b; line-height: 1.32; white-space: normal; overflow-wrap: break-word; letter-spacing: -0.005em; }
 .node[data-placed] { visibility: visible; }
-/* The pen's hand-written letters stay on the board; the real text sits
-   underneath, invisible but selectable (select a word, then drill down). */
-.node.inked, .node.inked * { color: transparent !important; }
-.node.inked::selection, .node.inked *::selection { background: rgba(217, 119, 87, 0.28); color: transparent; }
-.node.write { font-size: 26px; max-width: 260px; padding: 2px 4px; }
-.node.box { font-size: 20px; max-width: 210px; text-align: center; }
-.node.box.shape-diamond, .node.box.shape-hexagon, .node.box.shape-cloud { max-width: 270px; font-size: 18px; }
-.node.box.shape-person { font-size: 17px; min-width: 64px; }
+.node::selection, .node *::selection { background: rgba(201, 100, 66, 0.22); }
+.node.write { font-size: 19px; font-weight: 450; max-width: 300px; padding: 2px 4px; letter-spacing: -0.012em; }
+.node.box { font-size: 15px; font-weight: 600; max-width: 210px; text-align: center; line-height: 1.28; }
+.node.box.shape-diamond, .node.box.shape-hexagon, .node.box.shape-cloud { max-width: 260px; font-size: 14px; }
+.node.box.shape-person { font-size: 14px; min-width: 64px; }
 .node.formula { font-size: 21px; padding: 4px 8px; white-space: nowrap; }
-.node.formula .katex { color: #1e1e1e; }
+.node.formula .katex { color: #1f1d1b; }
 .node.graph { display: flex; flex-direction: column; align-items: center; }
-.graph-label { font-family: "Excalifont Ink", "Excalifont", cursive; font-variant-ligatures: none; font-size: 18px; color: #1e1e1e; }
-.node.table { border-collapse: collapse; font-size: 19px; }
-.node.table td, .node.table th { border: 0; padding: 6px 14px; font-weight: normal; }
-.svg-label { font-family: "Excalifont", cursive; font-size: 16px; fill: #1e1e1e; }
-.canvas-tools { position: absolute; right: 8px; top: 8px; z-index: 3; display: flex; align-items: center; background: rgba(255,255,255,.92); backdrop-filter: blur(8px); border-radius: 10px; box-shadow: 0 0 0 1px rgba(0,0,0,.06), 0 4px 14px rgba(0,0,0,.08); padding: 2px; cursor: default; }
-.canvas-tools button { display: grid; place-items: center; border: 0; background: transparent; color: #1e1e1e; min-width: 26px; height: 24px; border-radius: 8px; padding: 0 4px; font-family: inherit; }
-.canvas-tools button.pct { font: 500 11px "Geist Mono Variable", ui-monospace, monospace; min-width: 42px; color: #495057; }
-.canvas-tools button:hover { background: #f1f3f5; }
+.graph-label { font: 500 12px "Geist Mono Variable", ui-monospace, monospace; color: #6f685f; margin-top: 6px; letter-spacing: 0; }
+.node.table { border-collapse: collapse; font-family: "Geist Mono Variable", ui-monospace, monospace; font-size: 12.5px; letter-spacing: 0; }
+.node.table td, .node.table th { border: 0; padding: 8px 16px; font-weight: 450; text-align: left; }
+.node.table th { font-weight: 650; }
+.svg-label { font: 500 12px "Geist Mono Variable", ui-monospace, monospace; fill: #1f1d1b; }
+.b-label text { user-select: none; -webkit-user-select: none; }
+.canvas-tools { position: absolute; right: 8px; top: 8px; z-index: 3; display: flex; align-items: center; background: rgba(253,250,244,.92); backdrop-filter: blur(8px); border-radius: 10px; box-shadow: 0 0 0 1px rgba(31,29,27,.08), 0 4px 14px rgba(31,29,27,.06); padding: 2px; cursor: default; opacity: 0; transition: opacity .2s; }
+.canvas:hover .canvas-tools { opacity: 1; }
+.canvas-tools button { display: grid; place-items: center; border: 0; background: transparent; color: #1f1d1b; min-width: 26px; height: 24px; border-radius: 8px; padding: 0 4px; font-family: inherit; }
+.canvas-tools button.pct { font: 500 11px "Geist Mono Variable", ui-monospace, monospace; min-width: 42px; color: #6f685f; }
+.canvas-tools button:hover { background: rgba(31,29,27,.06); }
 
 .center-msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; z-index: 3; }
 .center-msg .big { font-family: "Source Serif 4 Variable", Georgia, serif; font-size: 24px; font-weight: 500; color: #1f1e1d; letter-spacing: -.01em; }
@@ -66,40 +63,42 @@ body { font-family: "Geist Variable", -apple-system, system-ui, sans-serif; lett
 .thinking span { width: 7px; height: 7px; border-radius: 50%; background: #1f1e1d; display: block; }
 .error { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 4; padding: 9px 11px; border-radius: 10px; font-size: 12px; background: #fff0ee; color: #5c1a12; box-shadow: 0 4px 14px rgba(0,0,0,.06); }
 .interview .error { position: static; }
-.caption { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 4; padding: 9px 13px; border-radius: 12px; background: rgba(255,255,255,.94); backdrop-filter: blur(10px); border: 1px solid rgba(15,20,30,.08); font-size: 14px; line-height: 1.45; box-shadow: 0 6px 18px rgba(0,0,0,.06); }
-.transcript { position: absolute; inset: 0 0 0 auto; width: min(360px, 82%); z-index: 5; overflow: auto; padding: 16px 18px; background: rgba(255,255,255,.96); backdrop-filter: blur(14px); border-left: 1px solid rgba(15,20,30,.08); user-select: text; font-size: 13.5px; line-height: 1.55; box-shadow: -10px 0 30px rgba(0,0,0,.06); }
+.caption { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 4; padding: 9px 13px; border-radius: 12px; background: rgba(255,253,248,.95); backdrop-filter: blur(10px); border: 1px solid rgba(31,29,27,.09); font-size: 14px; line-height: 1.45; box-shadow: 0 6px 18px rgba(31,29,27,.06); }
+.transcript { position: absolute; inset: 0 0 0 auto; width: min(360px, 82%); z-index: 5; overflow: auto; padding: 16px 18px; background: rgba(253,250,244,.97); backdrop-filter: blur(14px); border-left: 1px solid rgba(31,29,27,.08); user-select: text; font-size: 13.5px; line-height: 1.55; box-shadow: -10px 0 30px rgba(31,29,27,.06); }
 .transcript p { margin: 0 0 9px; }
 .transcript p.q { color: #73726c; }
 .link { border: 0; background: none; color: #1f1e1d; text-decoration: underline; padding: 0 4px; font-family: inherit; }
 .link.small { font-size: 11.5px; margin-top: 6px; align-self: center; }
 
 /* controls: quiet until you need them */
-.controls { display: flex; align-items: center; gap: 2px; padding: 7px 8px 3px; }
+.controls { display: flex; align-items: center; gap: 2px; padding: 6px 8px 2px; }
 .controls .grow, .row .grow { flex: 1; }
-.icon { display: grid; place-items: center; width: 32px; height: 30px; border-radius: 8px; border: 0; background: transparent; color: #3d3c38; transition: background .15s, color .15s; }
+.icon { display: grid; place-items: center; width: 30px; height: 28px; border-radius: 8px; border: 0; background: transparent; color: #6f685f; transition: background .15s, color .15s; }
 .icon:hover:not(:disabled) { background: rgba(31,30,29,.06); color: #1f1e1d; }
 .icon .ic { display: grid; place-items: center; }
 .icon.on { background: rgba(31,30,29,.08); color: #1f1e1d; }
 .icon:disabled, .pill:disabled { opacity: .35; cursor: default; }
 select.speed { height: 30px; border-radius: 8px; border: 0; background: transparent; padding: 0 4px; font: 500 12px "Geist Mono Variable", ui-monospace, monospace; color: #3d3c38; }
 select.speed:hover { background: rgba(31,30,29,.06); }
-.pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid rgba(31,30,29,.13); background: transparent; color: #1f1e1d; font: 500 12.5px inherit; font-family: inherit; transition: background .15s; }
-.pill:hover:not(:disabled) { background: rgba(31,30,29,.05); }
-.pill.accent { background: #1f1e1d; color: #faf9f5; border-color: transparent; }
-.pill.accent:hover:not(:disabled) { background: #3d3c38; }
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 9px; border: 0; background: transparent; color: #4a4540; font: 500 12.5px inherit; font-family: inherit; transition: background .15s, color .15s; }
+.pill svg { opacity: .75; }
+.pill:hover:not(:disabled) { background: rgba(31,29,27,.06); color: #1f1d1b; }
+.pill.accent { background: #1f1d1b; color: #fbf8f2; }
+.pill.accent svg { opacity: 1; }
+.pill.accent:hover:not(:disabled) { background: #3a3632; color: #fbf8f2; }
 .keep-wrap { position: relative; margin-left: 4px; }
 .keep-menu { position: absolute; bottom: 38px; right: 0; z-index: 10; display: flex; flex-direction: column; min-width: 192px; padding: 4px; border-radius: 12px; background: #ffffff; border: 1px solid rgba(31,30,29,.12); box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 12px 32px rgba(0,0,0,.1); }
 .keep-menu button { display: flex; align-items: center; gap: 9px; text-align: left; border: 0; background: none; color: #1f1e1d; padding: 8px 10px; border-radius: 8px; font: 450 13px inherit; font-family: inherit; }
 .keep-menu button:hover { background: rgba(31,30,29,.05); }
 
 /* composer */
-.ask { display: flex; align-items: center; gap: 6px; margin: 4px 8px 8px; padding: 4px 4px 4px 12px; border-radius: 14px; background: #ffffff; border: 1px solid rgba(31,30,29,.14); box-shadow: 0 1px 2px rgba(0,0,0,.03), 0 4px 14px rgba(0,0,0,.04); transition: border-color .15s, box-shadow .15s; }
+.ask { display: flex; align-items: center; gap: 6px; margin: 4px 8px 8px; padding: 4px 4px 4px 12px; border-radius: 14px; background: #fffdf8; border: 1px solid rgba(31,29,27,.13); box-shadow: 0 1px 2px rgba(31,29,27,.03); transition: border-color .15s, box-shadow .15s; }
 .ask:focus-within { border-color: rgba(31,30,29,.3); box-shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 20px rgba(0,0,0,.07); }
 .ask input { flex: 1; height: 32px; border: 0; background: transparent; outline: none; font-family: inherit; font-size: 13.5px; }
 .ask input::placeholder { color: #9a988f; }
 .ask button { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; border: 0; background: #c96442; color: #fff; transition: opacity .15s, background .15s; }
 .ask button:hover:not(:disabled) { background: #b5573a; }
-.ask button:disabled { background: #e7e5dd; color: #a9a79f; }
+.ask button:disabled { background: #ebe5da; color: #aaa296; }
 /* Voice input: a quiet mic that turns terracotta and breathes while listening. */
 .ask button.mic { background: transparent; color: #73716a; }
 .ask button.mic:hover:not(:disabled) { background: rgba(31,30,29,.06); color: #1f1e1d; }
@@ -135,7 +134,7 @@ select.speed:hover { background: rgba(31,30,29,.06); }
 .line .txt { flex: 1; height: 28px; border: 1px solid rgba(15,20,30,.1); border-radius: 8px; background: #fff; padding: 0 8px; font-family: inherit; }
 
 /* listening right after a selection */
-.listen { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: rgba(255,255,255,.86); backdrop-filter: blur(6px); }
+.listen { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; background: rgba(250,246,239,.88); backdrop-filter: blur(6px); }
 .orb-wrap { position: relative; width: 64px; height: 64px; display: grid; place-items: center; }
 .orb-halo { position: absolute; inset: 0; border-radius: 50%; background: #d97757; }
 .orb { position: relative; width: 48px; height: 48px; border-radius: 50%; background: #c96442; color: #fff; display: grid; place-items: center; box-shadow: 0 6px 18px rgba(201,100,66,.35); }
@@ -146,37 +145,39 @@ select.speed:hover { background: rgba(31,30,29,.06); }
 .layer.frames { z-index: 0; }
 /* Click a drawing to ask about it. */
 .node.askable { cursor: pointer; border-radius: 10px; transition: background .15s, box-shadow .15s; }
-.node.askable:hover { background: rgba(201, 100, 66, 0.06); box-shadow: 0 0 0 2px rgba(201, 100, 66, 0.22); }
+.node.askable:hover { background: rgba(201, 100, 66, 0.05); box-shadow: 0 0 0 2px rgba(201, 100, 66, 0.2); }
 
-/* Icons: a soft coloured disc with a traced Lucide icon, and a hand-written name. */
-.node.icon-item { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 4px 6px; max-width: 150px; text-align: center; }
-.icon-badge { width: 70px; height: 70px; border-radius: 50%; display: grid; place-items: center; box-shadow: inset 0 0 0 2px rgba(30, 30, 30, 0.85); }
-.icon-badge.small { width: 46px; height: 46px; box-shadow: inset 0 0 0 1.6px rgba(30, 30, 30, 0.85); }
-.icon-badge svg { overflow: visible; }
-.icon-label { font-size: 18px; line-height: 1.15; }
-.icon-missing { font-size: 26px; color: #495057; }
+/* Icons: the scenes' own little 3D objects (or a soft tile), and a mono name. */
+.node.icon-item { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 4px 6px; max-width: 160px; text-align: center; }
+.icon-art { display: block; line-height: 0; }
+.icon-art svg { display: block; overflow: visible; }
+.icon-tile { width: 56px; height: 56px; border-radius: 17px; display: grid; place-items: center; border: 1.8px solid #1f1d1b; box-shadow: 0 3px 0 #1f1d1b; box-sizing: border-box; }
+.icon-tile.small { width: 42px; height: 42px; border-radius: 13px; box-shadow: 0 2.5px 0 #1f1d1b; }
+.icon-tile svg { overflow: visible; }
+.icon-label { font: 600 12.5px "Geist Mono Variable", ui-monospace, monospace; line-height: 1.2; letter-spacing: 0; }
+.icon-missing { font-size: 22px; color: #6f685f; }
 .node.box.with-icon { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .node.box .box-icon { display: block; flex-shrink: 0; }
 
-/* Code: a light card, typed in line by line, with highlighted lines. */
-.node.code { cursor: text; background: #f8f9fa; border: 1.6px solid #1e1e1e; border-radius: 10px; overflow: hidden; max-width: 560px; font-family: "Geist Mono Variable", ui-monospace, monospace; box-shadow: 3px 3px 0 rgba(30, 30, 30, 0.12); }
-.node.code .code-head { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: #868e96; padding: 6px 12px 4px; border-bottom: 1px dashed #ced4da; }
-.node.code pre { margin: 0; padding: 8px 0; font: inherit; font-size: 12.5px; line-height: 1.6; }
+/* Code: a cozy card, typed in line by line, with the key lines picked out. */
+.node.code { cursor: text; background: #fffdf8; border: 1.8px solid #1f1d1b; border-radius: 13px; overflow: hidden; max-width: 560px; font-family: "Geist Mono Variable", ui-monospace, monospace; box-shadow: 0 3px 0 #1f1d1b; letter-spacing: 0; }
+.node.code .code-head { font-size: 10px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: #8c8478; padding: 7px 13px 6px; border-bottom: 1px solid #ece3d4; background: #f7f1e6; }
+.node.code pre { margin: 0; padding: 8px 0; font: inherit; font-size: 12.5px; line-height: 1.62; }
 /* Long lines wrap under their own number instead of being cut off. */
-.node.code .ln { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 8px; padding: 0 14px 0 8px; color: #1e1e1e; }
-.node.code .ln .no { text-align: right; color: #adb5bd; user-select: none; }
+.node.code .ln { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 9px; padding: 0 14px 0 8px; color: #1f1d1b; }
+.node.code .ln .no { text-align: right; color: #b9b0a2; user-select: none; }
 .node.code .ln .tx { white-space: pre-wrap; overflow-wrap: anywhere; }
-/* Key lines: a red bar and a pointer, no highlighter. */
-.node.code .ln.hl { box-shadow: inset 3px 0 0 #e03131; font-weight: 600; }
-.node.code .ln.hl .no { color: #e03131; }
-.node.code .ln.hl .no::before { content: "▸"; margin-right: 1px; }
-.node.code .code-note { font-family: "Excalifont", "Kalam", cursive; font-size: 16px; color: #e03131; padding: 2px 14px 8px; }
+/* Key lines: a warm wash and a terracotta bar. */
+.node.code .ln.hl { background: rgba(251, 228, 166, 0.55); box-shadow: inset 3px 0 0 #c96442; font-weight: 600; }
+.node.code .ln.hl .no { color: #c96442; }
+.node.code .code-note { font: 500 12.5px "Geist Variable", system-ui, sans-serif; color: #b2452f; padding: 3px 14px 10px; letter-spacing: -0.005em; }
 
 /* Sequence diagrams: actors across the top, lifelines, messages in order. */
 .node.sequence { display: flex; flex-direction: column; align-items: stretch; }
 .seq-head { display: flex; }
 .seq-actor { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-bottom: 6px; }
-.seq-name { font-size: 16px; text-align: center; line-height: 1.1; }
+.seq-actor { justify-content: flex-end; }
+.seq-name { font: 600 12.5px "Geist Mono Variable", ui-monospace, monospace; text-align: center; line-height: 1.15; letter-spacing: 0; }
 .seq-body { display: block; overflow: visible; }
 
 /* 3D models */
@@ -189,8 +190,10 @@ select.speed:hover { background: rgba(31,30,29,.06); }
 .m3d-label.link { background: rgba(255, 255, 255, 0.85); border: 0; font-size: 13px; color: #495057; padding: 0 5px; }
 .m3d-canvas { display: block; width: 100%; height: 100%; }
 .m3d-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.m3d-label { position: absolute; left: 0; top: 0; padding: 2px 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.92); border: 1.4px solid #1e1e1e; font-family: "Excalifont", "Kalam", cursive; font-size: 13.5px; line-height: 1.15; white-space: nowrap; opacity: 0; color: #1e1e1e; }
-.m3d-hint { font-size: 11px; color: #adb5bd; margin-top: 2px; font-family: "Geist Variable", system-ui, sans-serif; }
+.m3d-label { position: absolute; left: 0; top: 0; padding: 3px 9px; border-radius: 999px; background: #fffdf8; border: 1.6px solid #1f1d1b; box-shadow: 0 1.6px 0 #1f1d1b; font: 500 12px "Geist Mono Variable", ui-monospace, monospace; line-height: 1.15; white-space: nowrap; opacity: 0; color: #1f1d1b; }
+.m3d-hint { font: 450 10.5px "Geist Mono Variable", ui-monospace, monospace; color: #b0a796; margin-top: 4px; letter-spacing: 0; }
+/* On the board a scene sits right on the paper: no card around it. */
+.board .node.scene .iso { background: transparent; border: 0; box-shadow: none; }
 .m3d-failed { position: absolute; inset: 0; display: grid; place-items: center; color: #868e96; font-size: 13px; }
 
 /* Extra boards (one per panel) */
@@ -201,3 +204,21 @@ select.speed:hover { background: rgba(31,30,29,.06); }
 .sheet-close { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: #73716a; cursor: pointer; }
 .sheet-close:hover { background: rgba(31, 30, 29, 0.07); color: #1f1e1d; }
 .card.sheet .board { margin-bottom: 8px; }
+
+/* Maven asks before it explains (it wasn't sure what you meant). */
+.clarify-wrap { position: absolute; inset: 0; z-index: 7; display: grid; place-items: center; padding: 18px; background: rgba(250, 249, 245, 0.72); backdrop-filter: blur(5px); }
+.clarify { width: min(440px, 100%); padding: 18px 18px 14px; border-radius: 18px; background: #fffdf8; border: 1px solid rgba(31, 30, 29, 0.1);
+  box-shadow: 0 1px 2px rgba(31, 30, 29, 0.04), 0 18px 44px rgba(31, 30, 29, 0.12); }
+.clarify-kicker { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 500; letter-spacing: .01em; color: #c96442; margin-bottom: 8px; }
+.clarify-q { font-family: "Source Serif 4 Variable", Georgia, serif; font-size: 19px; line-height: 1.38; font-weight: 500; color: #1f1e1d; letter-spacing: -.01em; user-select: text; }
+.clarify-opts { display: flex; flex-direction: column; gap: 7px; margin-top: 14px; }
+.clarify-opt { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 12px; border-radius: 12px; border: 1px solid rgba(31, 30, 29, 0.12);
+  background: #ffffff; color: #1f1e1d; font: 450 13.5px inherit; font-family: inherit; line-height: 1.35; cursor: pointer; transition: border-color .15s, background .15s; }
+.clarify-opt:hover { border-color: rgba(201, 100, 66, 0.55); background: #fff8f4; }
+.clarify-opt kbd { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: #f3f1ea; color: #73726c; font: 500 11px "Geist Mono Variable", ui-monospace, monospace; }
+.clarify-opt:hover kbd { background: #c96442; color: #fff; }
+.clarify-foot { display: flex; align-items: center; gap: 10px; margin-top: 12px; min-height: 26px; }
+.clarify-hint { flex: 1; min-width: 0; font-size: 12px; color: #8a8880; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clarify-hint.live { color: #c96442; font-family: "Source Serif 4 Variable", Georgia, serif; font-style: italic; font-size: 13.5px; }
+.clarify-skip { flex: none; border: 0; background: transparent; color: #73726c; font: 450 12px inherit; font-family: inherit; padding: 5px 8px; border-radius: 8px; cursor: pointer; }
+.clarify-skip:hover { background: rgba(31, 30, 29, 0.06); color: #1f1e1d; }

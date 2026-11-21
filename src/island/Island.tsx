@@ -47,7 +47,7 @@ export type BoardState = {
   board?: boolean;
   /** Control + Option was pressed with nothing selected: greet and listen. */
   greeting?: boolean;
-  listening?: { text: string; level: number } | null;
+  listening?: { text: string; level: number; hold?: boolean } | null;
   caption?: string;
   /** A short message: didn't hear anything, voice is off… */
   notice?: string | null;
@@ -420,7 +420,9 @@ function Activity({ live }: { live: BoardState }) {
       ? live.caption || live.title
       : "Thinking…";
   const sub = l
-    ? l.text
+    ? l.hold
+      ? "Let go when you're done"
+      : l.text
       ? "Pause when you're done"
       : live.greeting
         ? "Ask anything, or circle something on screen"

@@ -510,6 +510,8 @@ var chordMonitors: [Any] = []
 var chordDown = false
 var chordSpoiled = false
 var chordTrusted = false
+/// The chord woke Maven: letting go of the keys is reported too (hold to talk).
+var chordFired = false
 
 func handleFlags(_ flags: NSEvent.ModifierFlags) {
     let f = flags.intersection([.control, .option, .command, .shift])
@@ -522,6 +524,7 @@ func handleFlags(_ flags: NSEvent.ModifierFlags) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                 if chordDown && !chordSpoiled {
                     chordSpoiled = true
+                    chordFired = true
                     let p = NSEvent.mouseLocation
                     emit(["event": "chord", "x": p.x, "y": p.y])
                 }
@@ -530,6 +533,10 @@ func handleFlags(_ flags: NSEvent.ModifierFlags) {
     } else {
         if chordDown && !f.isEmpty { chordSpoiled = true }
         chordDown = false
+        if chordFired {
+            chordFired = false
+            emit(["event": "chord_up"])
+        }
     }
 }
 
@@ -571,11 +578,25 @@ func setVoiceWords(hints: [String], fixes: [[String]]) {
     }
 }
 
+/// Did the recogniser start a new transcript (after a pause) instead of refining
+/// the one it had? The new one is shorter and doesn't begin where the old one did.
+func segmentRestarted(prev: String, next: String, quietFor: TimeInterval) -> Bool {
+    let key = { (s: String) in s.lowercased().filter { $0.isLetter || $0.isNumber } }
+    let first = key(prev.split(separator: " ").first.map(String.init) ?? "")
+    return !prev.isEmpty && !next.isEmpty && quietFor >= 1.2 && next.count < prev.count && !first.isEmpty && !key(next).hasPrefix(first)
+}
+
 final class Listener {
     let engine = AVAudioEngine()
     var request: SFSpeechAudioBufferRecognitionRequest?
+    /// The audio thread appends to whichever request is current (it changes on a restart).
+    let requestLock = NSLock()
     var task: SFSpeechRecognitionTask?
+    var recognizer: SFSpeechRecognizer?
+    /// Everything heard so far: finished segments plus the one being recognised.
     var text = ""
+    var committed = ""
+    var segment = ""
     var lastChange = Date()
     var started = Date()
     var heard = false
@@ -584,12 +605,20 @@ final class Listener {
     var quietLimit = 2.6
     var pauseLimit = 1.3
     var maxTotal = 14.0
+    /// Push to talk: the key is held, so no pause ends it; letting go does.
+    var hold = false
+    /// Letting go: the audio has ended and the last words are being recognised.
+    var finishing = false
+    /// Which recognition task is current: callbacks from older ones are ignored.
+    var taskGen = 0
+    var restarts: [Date] = []
+    var finishReason = "done"
     /// Who asked for this session ("assist-3", "dict-7"…). Every event carries
     /// it, so a listener that was replaced can never receive another session's
     /// words or silence.
     var sid = ""
 
-    func start(quiet: Double, pause: Double, total: Double, sid newSid: String) -> String? {
+    func start(quiet: Double, pause: Double, total: Double, sid newSid: String, hold holding: Bool = false) -> String? {
         // Tell whoever was listening before that their session is over.
         stop(reason: "replaced")
         sid = newSid
@@ -597,19 +626,19 @@ final class Listener {
         guard let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) ?? SFSpeechRecognizer(), rec.isAvailable else {
             return "speech recognition is not available"
         }
-        quietLimit = quiet; pauseLimit = pause; maxTotal = total
-        let req = SFSpeechAudioBufferRecognitionRequest()
-        req.shouldReportPartialResults = true
-        if rec.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
-        req.contextualStrings = voiceHints
-        request = req
-        text = ""; heard = false; started = Date(); lastChange = Date()
+        recognizer = rec
+        quietLimit = quiet; pauseLimit = pause; maxTotal = total; hold = holding
+        text = ""; committed = ""; segment = ""; heard = false; finishing = false; restarts = []; started = Date(); lastChange = Date()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         input.removeTap(onBus: 0)
         var lastLevel = Date.distantPast
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in
-            req.append(buf)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buf, _ in
+            guard let self else { return }
+            self.requestLock.lock()
+            let req = self.request
+            self.requestLock.unlock()
+            req?.append(buf)
             if Date().timeIntervalSince(lastLevel) > 0.06, let ch = buf.floatChannelData?[0] {
                 lastLevel = Date()
                 var sum: Float = 0
@@ -619,39 +648,136 @@ final class Listener {
                 emit(["event": "listen_level", "level": min(1, Double(rms) * 14), "sid": mine])
             }
         }
+        newTask()
         engine.prepare()
-        do { try engine.start() } catch { return "microphone unavailable: \(error.localizedDescription)" }
-        task = rec.recognitionTask(with: req) { [weak self] result, error in
-            guard let self, self.sid == mine else { return }
-            if let r = result {
-                let t = applyFixes(r.bestTranscription.formattedString)
-                if t != self.text {
-                    self.text = t; self.heard = true; self.lastChange = Date()
-                    emit(["event": "listen_partial", "text": t, "sid": mine])
-                }
-                if r.isFinal { DispatchQueue.main.async { self.stop(reason: "final") } }
-            } else if error != nil, self.running {
-                DispatchQueue.main.async { self.stop(reason: "error") }
-            }
+        do { try engine.start() } catch {
+            input.removeTap(onBus: 0)
+            requestLock.lock(); request = nil; requestLock.unlock()
+            task?.cancel(); task = nil
+            return "microphone unavailable: \(error.localizedDescription)"
         }
         running = true
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            guard let self, self.running else { return }
+            guard let self, self.running, !self.finishing else { return }
             let now = Date()
-            if !self.heard && now.timeIntervalSince(self.started) > self.quietLimit { self.stop(reason: "quiet") }
+            if now.timeIntervalSince(self.started) > self.maxTotal { self.stop(reason: "max") }
+            else if self.hold {
+                // Held, but nothing at all for a long while: the key was probably let go unseen.
+                if !self.heard && now.timeIntervalSince(self.started) > 25 { self.stop(reason: "quiet") }
+                else if self.heard && now.timeIntervalSince(self.lastChange) > 15 { self.stop(reason: "pause") }
+            }
+            else if !self.heard && now.timeIntervalSince(self.started) > self.quietLimit { self.stop(reason: "quiet") }
             else if self.heard && now.timeIntervalSince(self.lastChange) > self.pauseLimit { self.stop(reason: "pause") }
-            else if now.timeIntervalSince(self.started) > self.maxTotal { self.stop(reason: "max") }
         }
         return nil
+    }
+
+    /// A fresh recognition request (at the start, and when the recogniser ends a
+    /// segment on its own while the key is still held).
+    func newTask() {
+        guard let rec = recognizer else { return }
+        let mine = sid
+        taskGen += 1
+        let gen = taskGen
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if rec.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+        req.contextualStrings = voiceHints
+        requestLock.lock(); request = req; requestLock.unlock()
+        task = rec.recognitionTask(with: req) { [weak self] result, error in
+            guard let self else { return }
+            if let r = result {
+                let t = applyFixes(r.bestTranscription.formattedString)
+                let final = r.isFinal
+                DispatchQueue.main.async {
+                    guard self.sid == mine, self.taskGen == gen else { return }
+                    self.heardText(t, mine: mine)
+                    if final { self.segmentEnded(mine: mine) }
+                }
+            } else if error != nil {
+                DispatchQueue.main.async {
+                    guard self.sid == mine, self.taskGen == gen else { return }
+                    self.segmentEnded(mine: mine)
+                }
+            }
+        }
+    }
+
+    func heardText(_ t: String, mine: String) {
+        // An empty partial says nothing (and must not wipe what was heard).
+        guard sid == mine, running, !t.isEmpty else { return }
+        // Some recognisers start over after a pause: the earlier words vanish
+        // from the transcript. Keep them as a finished segment. A rewrite while
+        // talking ("eye door" -> "IDOR") comes without a pause and is kept as is.
+        let prev = segment
+        if segmentRestarted(prev: prev, next: t, quietFor: Date().timeIntervalSince(lastChange)) {
+            committed = (committed + " " + prev).trimmingCharacters(in: .whitespaces)
+        }
+        segment = t
+        let full = (committed + " " + segment).trimmingCharacters(in: .whitespaces)
+        if full != text {
+            text = full
+            heard = heard || !full.isEmpty
+            lastChange = Date()
+            emit(["event": "listen_partial", "text": full, "sid": mine])
+        }
+    }
+
+    func segmentEnded(mine: String) {
+        guard sid == mine, running else { return }
+        if finishing { stop(reason: finishReason); return }
+        if hold {
+            // Still held: keep listening in a new segment (unless the recogniser keeps failing).
+            let now = Date()
+            restarts = restarts.filter { now.timeIntervalSince($0) < 3 } + [now]
+            if restarts.count > 5 { stop(reason: heard ? "final" : "error"); return }
+            committed = (committed + " " + segment).trimmingCharacters(in: .whitespaces)
+            segment = ""
+            taskGen += 1 // the old task's last callbacks are ignored
+            task?.cancel()
+            newTask()
+            return
+        }
+        stop(reason: heard ? "final" : "error")
+    }
+
+    /// Switch a running session between push-to-talk and hands-free.
+    func update(hold holding: Bool, quiet: Double?, pause: Double?) {
+        guard running, !finishing else { return }
+        hold = holding
+        if let q = quiet { quietLimit = q }
+        if let p = pause { pauseLimit = p }
+        // The waiting starts now.
+        if !heard { started = Date() }
+        lastChange = Date()
+    }
+
+    /// Done talking (the key was let go): stop recording, then wait briefly for the last words.
+    func finish(reason: String) {
+        guard running, !finishing else { return }
+        finishing = true
+        finishReason = reason
+        if engine.isRunning { engine.stop() }
+        engine.inputNode.removeTap(onBus: 0)
+        requestLock.lock(); let req = request; requestLock.unlock()
+        req?.endAudio()
+        let mine = sid
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.sid == mine, self.running else { return }
+            self.stop(reason: reason)
+        }
     }
 
     func stop(reason: String, emitEnd: Bool = true) {
         let was = running
         running = false
+        finishing = false
         timer?.invalidate(); timer = nil
         if engine.isRunning { engine.stop() }
         engine.inputNode.removeTap(onBus: 0)
-        request?.endAudio(); request = nil
+        requestLock.lock(); let req = request; request = nil; requestLock.unlock()
+        req?.endAudio()
+        taskGen += 1
         task?.cancel(); task = nil
         if was && emitEnd { emit(["event": "listen_end", "text": text, "reason": reason, "sid": sid]) }
     }
@@ -896,12 +1022,22 @@ func handle(_ msg: [String: Any]) {
         reply(id, true)
     case "listen":
         let quiet = msg["quiet"] as? Double ?? 2.6, pause = msg["pause"] as? Double ?? 1.3, total = msg["max"] as? Double ?? 14
+        let hold = msg["hold"] as? Bool ?? false
         listenAuthorization { err in
             DispatchQueue.main.async {
                 if let err { fail(id, err); return }
-                if let e = listener.start(quiet: quiet, pause: pause, total: total, sid: msg["sid"] as? String ?? "") { fail(id, e) } else { reply(id, true) }
+                if let e = listener.start(quiet: quiet, pause: pause, total: total, sid: msg["sid"] as? String ?? "", hold: hold) { fail(id, e) } else { reply(id, true) }
             }
         }
+    case "listenUpdate":
+        // The key was let go quickly (a tap): keep listening hands-free. Only for that session.
+        let only = msg["sid"] as? String
+        DispatchQueue.main.async {
+            if only == nil || only == listener.sid {
+                listener.update(hold: msg["hold"] as? Bool ?? false, quiet: msg["quiet"] as? Double, pause: msg["pause"] as? Double)
+            }
+        }
+        reply(id, true)
     case "outputRoute":
         reply(id, outputRoute())
     case "activate":
@@ -911,8 +1047,14 @@ func handle(_ msg: [String: Any]) {
         reply(id, true)
     case "stopListen":
         // With a sid, only stop that session (an old "stop" must not end a newer one).
+        // "done" and "release" end cleanly: the recogniser gets to finish the last words.
         let only = msg["sid"] as? String
-        DispatchQueue.main.async { if only == nil || only == listener.sid { listener.stop(reason: msg["reason"] as? String ?? "stopped") } }
+        let why = msg["reason"] as? String ?? "stopped"
+        DispatchQueue.main.async {
+            if only == nil || only == listener.sid {
+                if why == "done" || why == "release" { listener.finish(reason: why) } else { listener.stop(reason: why) }
+            }
+        }
         reply(id, true)
     case "lassoTrack":
         let on = msg["on"] as? Bool ?? false

@@ -7,6 +7,7 @@ import {
   GraduationCap,
   Shapes,
   Layers,
+  MessageCircleQuestionMark,
   Pause,
   Play,
   RotateCcw,
@@ -19,7 +20,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion, useAnimate, type Transition } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, applyTheme, hotkeyLabel, on, type BoardItem, type Settings, type Step } from "../lib/api";
+import { api, applyTheme, hotkeyLabel, on, type BoardItem, type Clarify, type Settings, type Step } from "../lib/api";
 import { Mark } from "../lib/Mark";
 import { Canvas, type CanvasHandle } from "./Canvas";
 import { loadCustom } from "./iso/custom";
@@ -32,7 +33,7 @@ const loadObjects = () =>
     .catch(() => {});
 import { Interview } from "./Interview";
 import { useDictation } from "../lib/dictation";
-import { Player } from "./player";
+import { Player, toneRate } from "./player";
 
 type Entry = { kind: "say" | "q"; text: string };
 type Crumb = { term: string; selection: string; items: BoardItem[]; transcript: Entry[]; script: string[] };
@@ -70,7 +71,8 @@ export function Board() {
   const [question, setQuestion] = useState("");
   const [keepMenu, setKeepMenu] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [listen, setListen] = useState<{ text: string; level: number } | null>(null);
+  // Maven's own listening (after a selection or Control + Option); `hold` while the key is down.
+  const [listen, setListen] = useState<{ text: string; level: number; hold?: boolean } | null>(null);
   const [learning, setLearning] = useState<{ q: string; a: string; proposal?: { section: string; text: string }; busy?: boolean } | null>(null);
   // Talk instead of typing: text boxes listen by default.
   const dict = useDictation((m) => flash(`Voice input is unavailable: ${m}`));
@@ -103,6 +105,13 @@ export function Board() {
   const detailN = useRef(0);
   const [greeting, setGreeting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // Maven asked what you meant before teaching: the question waits for your answer.
+  const [clarify, setClarifyState] = useState<Clarify | null>(null);
+  const clarifyRef = useRef<Clarify | null>(null);
+  const setClarify = (c: Clarify | null) => {
+    clarifyRef.current = c;
+    setClarifyState(c);
+  };
 
   const pushTranscript = (e: Entry) => {
     transcriptRef.current = [...transcriptRef.current, e];
@@ -117,8 +126,12 @@ export function Board() {
     () =>
       new Player({
         apply: (_i, step: Step) => {
+          // A scene is built while this step is spoken: it gets the words, their
+          // pace and the moment they started, so each part appears as it is named.
+          const cue = { __say: step.say ?? "", __rate: player.speed * toneRate(step.tone), __at: performance.now() };
+          const board = step.board?.map((b) => (b && b.type === "scene" ? ({ ...b, ...cue } as BoardItem) : b));
           // Panels go to their own boards; only what's left is drawn here.
-          const mine = step.board?.length ? latest.current.route(step.board) : [];
+          const mine = board?.length ? latest.current.route(board) : [];
           if (mine.some((b) => b.type !== "clear")) latest.current.reveal();
           if (mine.length) {
             if (growing.current) pendingDraw.current.push(...mine);
@@ -132,6 +145,11 @@ export function Board() {
           latest.current.stopBarge();
           setEnded(true);
           setCaption("");
+          // Maven asked what you meant: listen for the answer (or a tap on an option).
+          if (latest.current.clarifying()) {
+            latest.current.listenClarify();
+            return;
+          }
           // When the lesson ends, the question box takes focus and starts listening
           // for a follow-up (or the learning check asks its question first).
           if (stealthRef.current) {
@@ -208,6 +226,7 @@ export function Board() {
           setError(null);
           setEnded(false);
           setLearning(null);
+          setClarify(null);
           setKeepMenu(false);
           setShowTranscript(false);
           setStatus({});
@@ -250,6 +269,7 @@ export function Board() {
           script.current = [];
         }
         player.reset();
+        setClarify(null);
         setEnded(false);
         setError(null);
         setLoading(true);
@@ -262,9 +282,14 @@ export function Board() {
         script.current.push(JSON.stringify(p.step));
         player.push(p.step);
       }),
-      on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number }>("lesson:done", (p) => {
+      on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number; clarify?: Clarify | null }>("lesson:done", (p) => {
         if (p.id !== lessonId.current) return;
         setLoading(false);
+        if (p.clarify?.ask) {
+          // Show the question with its options; the board opens for it.
+          setClarify({ ask: p.clarify.ask, options: p.clarify.options ?? [], retry: p.clarify.retry ?? { mode: "quick" } });
+          latest.current.reveal();
+        }
         if (p.error) {
           latest.current.reveal();
           setError(p.error);
@@ -291,8 +316,9 @@ export function Board() {
         }
       }),
       // Right after a selection or a circle Maven listens: say which part you want.
-      on<{ state: string; text?: string; error?: string }>("board:listen", (p) => {
-        if (p.state === "start") setListen({ text: "", level: 0 });
+      on<{ state: string; text?: string; error?: string; hold?: boolean }>("board:listen", (p) => {
+        if (p.state === "start") setListen({ text: "", level: 0, hold: !!p.hold });
+        else if (p.state === "mode") setListen((l) => (l ? { ...l, hold: !!p.hold } : l));
         else {
           setListen(null);
           if (p.state === "done" && p.text) pushTranscript({ kind: "q", text: p.text });
@@ -300,7 +326,9 @@ export function Board() {
         }
       }),
       on("board:esc", () => void latest.current.close()),
-      on("board:drill", () => latest.current.drill()),
+      on<{ held?: boolean } | null>("board:drill", (p) => latest.current.drill(!!p?.held)),
+      // The hotkey was let go: a held voice question is sent (a quick tap keeps listening).
+      on<{ held_ms: number }>("board:key_up", (p) => latest.current.keyUp(p?.held_ms ?? 0)),
       on("board:reveal", () => latest.current.reveal()),
       // A click on an extra board asks about that part.
       on<{ label: string; where: string }>("board:ask", (p) => latest.current.askAbout(p.label, p.where)),
@@ -340,6 +368,13 @@ export function Board() {
       } else if (!typing && e.key === "ArrowLeft") {
         e.preventDefault();
         player.replay();
+      } else if (/^[1-4]$/.test(e.key) && clarifyRef.current && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        // 1-4 picks an option of Maven's question (unless you're typing an answer).
+        const opt = clarifyRef.current.options[Number(e.key) - 1];
+        if (opt && (!typing || !(typing as HTMLInputElement).value)) {
+          e.preventDefault();
+          latest.current.answerClarify(opt);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -350,6 +385,7 @@ export function Board() {
 
   async function close(keepMarks = false) {
     player.reset();
+    setClarify(null);
     lessonId.current = null;
     dict.stop();
     stopBarge();
@@ -689,6 +725,11 @@ export function Board() {
   function askText(text: string) {
     const q = text.trim();
     if (!q) return;
+    // Anything said or typed while Maven waits on its question is the answer.
+    if (clarifyRef.current) {
+      answerClarify(q);
+      return;
+    }
     // "Visualize …" / "draw …" / "show me …": a picture-first lesson instead of an answer.
     if (/^\W*(visuali[sz]e|draw|show me|sketch)\b/i.test(q)) {
       pushTranscript({ kind: "q", text: q });
@@ -708,6 +749,49 @@ export function Board() {
     });
   }
 
+  /** The answer to Maven's clarifying question: the same lesson again, now aimed at what was meant. */
+  function answerClarify(answer: string) {
+    const c = clarifyRef.current;
+    const a = answer.trim();
+    if (!c || !a) return;
+    setClarify(null);
+    dict.stop();
+    player.stop();
+    setQuestion("");
+    pushTranscript({ kind: "q", text: a });
+    const said = (c.retry.mode === "question" ? c.retry.question : c.retry.focus)?.trim();
+    const meant = `${said ? `${said} ` : ""}[Maven asked first: "${c.ask}" They answered: "${a}". Teach exactly that now; don't ask again.]`;
+    if (c.retry.mode === "question") {
+      void api.startLesson({ mode: "question", question: meant, board: boardSummary(), prior: { selection: currentSelection, script: script.current.join("\n") }, clarified: true });
+    } else {
+      void api.startLesson({
+        mode: c.retry.mode || "quick",
+        selection: c.retry.selection || currentSelection,
+        focus: meant,
+        ...(c.retry.where_text ? { where_text: c.retry.where_text } : {}),
+        clarified: true,
+      });
+    }
+  }
+
+  /** Ask by voice from the board: Maven pauses while you talk; silence carries on. */
+  function askByVoice(hold: boolean) {
+    stopBarge();
+    dict.stop();
+    const wasSpeaking = player.speaking && !player.paused && !player.finishedPlaying;
+    if (wasSpeaking) player.hold();
+    void api.focusBoard().then(() => setTimeout(() => input.current?.focus(), 40));
+    dict.start({
+      hold,
+      set: (t) => setQuestion(t),
+      done: (t) => latest.current.askText(t),
+      quiet: () => {
+        setQuestion("");
+        if (wasSpeaking) player.resume();
+      },
+    });
+  }
+
   function again(mode: "deeper" | "expert" | "visualize", focus?: string) {
     player.stop();
     dict.stop();
@@ -724,9 +808,15 @@ export function Board() {
     };
   }
 
-  function drill() {
+  function drill(held = false) {
     const sel = window.getSelection()?.toString().trim() ?? "";
     if (!sel) {
+      // Nothing selected on the board: the hotkey asks a follow-up out loud
+      // (hold it and talk, let go to send; or tap it and talk).
+      if (voiceOn.current && (phase === "lesson" || phase === "context")) {
+        askByVoice(held);
+        return;
+      }
       flash("Select a word on the board or in the transcript, then press the hotkey.");
       return;
     }
@@ -803,9 +893,9 @@ export function Board() {
   useEffect(() => {
     const live = phase === "lesson" || phase === "capturing" || phase === "context";
     const heard = listen
-      ? { text: listen.text, level: Math.round(listen.level * 10) / 10 }
+      ? { text: listen.text, level: Math.round(listen.level * 10) / 10, hold: !!listen.hold }
       : dict.listening
-        ? { text: question, level: Math.round(dict.level * 10) / 10 }
+        ? { text: question, level: Math.round(dict.level * 10) / 10, hold: dict.holding() }
         : bargeText !== null
           ? { text: bargeText, level: 0.5 }
           : null;
@@ -844,6 +934,12 @@ export function Board() {
       quiet: closeIfQuiet ? () => void latest.current.close(true) : undefined,
     });
   };
+  /** After the question is spoken: the box takes focus and Maven listens for the answer. */
+  const listenClarify = () => {
+    void api.focusBoard().then(() => setTimeout(() => input.current?.focus(), 60));
+    if (!voiceOn.current) return;
+    dict.start({ wait: 10, set: (t) => setQuestion(t), done: (t) => latest.current.answerClarify(t) });
+  };
   const listenLearn = () => {
     if (!voiceOn.current) return;
     dict.start({
@@ -854,8 +950,11 @@ export function Board() {
       }),
     });
   };
-  const latest = useRef({ close, drill, askText, submitLearning, listenAsk, listenLearn, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin });
-  latest.current = { close, drill, askText, submitLearning, listenAsk, listenLearn, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
+  const clarifying = () => !!clarifyRef.current;
+  const keyUp = (held: number) => dict.release(held);
+  const handlers = { close, drill, keyUp, askText, submitLearning, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
+  const latest = useRef(handlers);
+  latest.current = handlers;
 
   // ------------------------------------------------ render
 
@@ -874,7 +973,13 @@ export function Board() {
 
   return (
     <div className="card" ref={scope}>
-      <Header crumbs={crumbs} onCrumb={goTo} onClose={closeClick} busy={waiting} chips={[status.model?.replace(/^Claude /, "").replace(/ \(OpenRouter\)$/, ""), spendTxt].filter(Boolean) as string[]} />
+      <Header
+        crumbs={crumbs}
+        onCrumb={goTo}
+        onClose={closeClick}
+        busy={waiting}
+        chips={[status.model?.replace(/^Claude /, "").replace(/ \(OpenRouter\)$/, ""), status.ttft != null ? `${status.ttft} ms · $${(status.cost ?? 0).toFixed(4)}` : null, spendTxt].filter(Boolean) as string[]}
+      />
 
       <AnimatePresence>
         {status.note && (
@@ -899,7 +1004,9 @@ export function Board() {
                   <Mic size={18} />
                 </span>
               </div>
-              <div className="listen-title">{listen.text ? "Got it. Keep going, or pause to start" : "Which part? Say it, or wait a moment"}</div>
+              <div className="listen-title">
+                {listen.hold ? (listen.text ? "Keep going, let go when you're done" : "Listening while you hold the key") : listen.text ? "Got it. Keep going, or pause to start" : "Which part? Say it, or wait a moment"}
+              </div>
               <div className="listen-text">{listen.text || (selection ? `“${short(selection, 90)}”` : "")}</div>
               <div className="row">
                 <button className="ghost" onClick={() => void api.native("stopListen", { reason: "skip" })}>
@@ -907,6 +1014,45 @@ export function Board() {
                 </button>
                 {listen.text && <button onClick={() => void api.native("stopListen", { reason: "done" })}>Done</button>}
               </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <AnimatePresence>
+          {clarify && !listen && (
+            <motion.div key="clarify" className="clarify-wrap" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
+              <motion.div className="clarify" initial={{ y: 14, scale: 0.97 }} animate={{ y: 0, scale: 1 }} exit={{ y: 8, scale: 0.98 }} transition={SPRING}>
+                <div className="clarify-kicker">
+                  <MessageCircleQuestionMark size={14} /> Quick check before I explain
+                </div>
+                <div className="clarify-q">{clarify.ask}</div>
+                {clarify.options.length > 0 && (
+                  <div className="clarify-opts">
+                    {clarify.options.map((o, k) => (
+                      <motion.button
+                        key={o}
+                        className="clarify-opt"
+                        onClick={() => answerClarify(o)}
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ ...SPRING, delay: 0.08 + k * 0.05 }}
+                        whileHover={{ y: -1.5 }}
+                        whileTap={{ scale: 0.97 }}
+                      >
+                        <kbd>{k + 1}</kbd>
+                        <span>{o}</span>
+                      </motion.button>
+                    ))}
+                  </div>
+                )}
+                <div className="clarify-foot">
+                  <span className={`clarify-hint ${dict.listening ? "live" : ""}`}>
+                    {dict.listening ? (question ? `“${short(question, 70)}”` : "Listening… just say it") : "Or say it, or type it below"}
+                  </span>
+                  <button className="clarify-skip" onClick={() => answerClarify("Use your best guess from what's on my screen.")}>
+                    Your best guess
+                  </button>
+                </div>
+              </motion.div>
             </motion.div>
           )}
         </AnimatePresence>
@@ -1106,7 +1252,19 @@ export function Board() {
             dict.stop(); // typing takes over from the voice
             setQuestion(e.target.value);
           }}
-          placeholder={dict.listening ? "Listening… just ask your follow-up" : ended ? "Ask a follow-up: tap the mic or type" : "Ask anything about this"}
+          placeholder={
+            dict.listening && dict.holding()
+              ? "Listening… let go of the key to send"
+              : clarify
+                ? dict.listening
+                  ? "Listening… say what you meant"
+                  : "Type what you meant"
+                : dict.listening
+                  ? "Listening… just ask your follow-up"
+                  : ended
+                    ? `Ask a follow-up: hold ${hotkeyLabel(settings?.hotkey ?? "Alt+Space")} and talk, or type`
+                    : "Ask anything about this"
+          }
           disabled={phase !== "lesson" && phase !== "context"}
         />
         <motion.button
@@ -1139,7 +1297,6 @@ export function Board() {
           </motion.div>
         )}
       </AnimatePresence>
-      {status.ttft != null && <div className="latency">first step {status.ttft} ms, ${(status.cost ?? 0).toFixed(4)}</div>}
     </div>
   );
 }

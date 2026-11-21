@@ -442,3 +442,126 @@ export function writeLabel(pen: Pen, layer: SVGElement, text: string, cx: number
 export function labelWidth(text: string, size: number) {
   return font ? font.getAdvanceWidth(text, size, PLAIN) : text.length * size * 0.5;
 }
+
+// ---------------------------------------------------------------- the board's clean style
+//
+// The whiteboard no longer hand-writes: words appear with a soft wipe, labels
+// are small pills like the ones in the 3D scenes, and shapes are drawn as a
+// clean outline that then fills in. (The screen overlay keeps the handwriting
+// above.)
+
+export const PILL_FONT = '500 12px "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace';
+export const CAPS_FONT = '600 10.5px "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace';
+export const TITLE_FONT = '600 15px "Geist Variable", "Geist", -apple-system, system-ui, sans-serif';
+const BOARD_INK = "#1f1d1b";
+const BOARD_PAPER = "#fffdf8";
+
+/** The board's fonts, loaded (labels are measured with them). */
+export const boardFontsReady: Promise<void> = (() => {
+  try {
+    return Promise.all([PILL_FONT, CAPS_FONT, TITLE_FONT, '450 19px "Geist Variable"'].map((f) => document.fonts.load(f).catch(() => []))).then(() => {});
+  } catch {
+    return Promise.resolve();
+  }
+})();
+
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+function textWidth(text: string, font: string): number {
+  if (measureCtx === undefined) {
+    try {
+      measureCtx = document.createElement("canvas").getContext("2d");
+    } catch {
+      measureCtx = null;
+    }
+  }
+  if (!measureCtx) return text.length * 7.3;
+  measureCtx.font = font;
+  return measureCtx.measureText(text).width;
+}
+
+export type LabelKind = "pill" | "title" | "caps" | "plain";
+const KIND_FONT: Record<LabelKind, string> = { pill: PILL_FONT, title: TITLE_FONT, caps: CAPS_FONT, plain: PILL_FONT };
+const CAPS_SPACING = 1.6;
+const capsText = (t: string) => t.toUpperCase();
+/** Labels stay short on the board: a long one is cut with an ellipsis. */
+const LABEL_MAX = 44;
+const clip = (t: string) => {
+  const s = t.replace(/\s+/g, " ").trim();
+  return s.length > LABEL_MAX ? s.slice(0, LABEL_MAX - 1).trimEnd() + "…" : s;
+};
+
+/** Width of a board label as drawn (a pill includes its padding and border). */
+export function pillWidth(text0: string, kind: LabelKind = "pill"): number {
+  const text = clip(text0);
+  if (kind === "caps") return textWidth(capsText(text), CAPS_FONT) + text.length * CAPS_SPACING;
+  const w = textWidth(text, KIND_FONT[kind]);
+  return kind === "pill" ? w + 20 : w;
+}
+
+/** A clean label centred at (cx, cy) (or starting at cx with anchor "start"):
+ *  a pill like the 3D scenes' link labels, a title, small caps, or plain text.
+ *  Fades in on the pen's timeline; with no pen it is simply there. */
+export function pillLabel(
+  pen: Pen | null,
+  layer: SVGElement,
+  text: string,
+  cx: number,
+  cy: number,
+  opts: { kind?: LabelKind; color?: string; fill?: string; anchor?: "middle" | "start" } = {},
+): SVGGElement {
+  const kind = opts.kind ?? "pill";
+  const g = document.createElementNS(SVG, "g") as SVGGElement;
+  g.setAttribute("class", `b-label b-${kind}`);
+  layer.appendChild(g);
+  const shown = kind === "caps" ? capsText(clip(text)) : clip(text);
+  const w = pillWidth(text, kind);
+  const left = opts.anchor === "start" ? cx : cx - w / 2;
+  const set = (e: Element, a: Record<string, string | number>) => {
+    for (const [k, v] of Object.entries(a)) e.setAttribute(k, String(v));
+    return e;
+  };
+  if (kind === "pill") {
+    const h = 22;
+    const y = cy - h / 2;
+    g.appendChild(set(document.createElementNS(SVG, "rect"), { x: left, y: y + 1.6, width: w, height: h, rx: h / 2, fill: BOARD_INK }));
+    g.appendChild(set(document.createElementNS(SVG, "rect"), { x: left, y, width: w, height: h, rx: h / 2, fill: opts.fill ?? BOARD_PAPER, stroke: BOARD_INK, "stroke-width": 1.6 }));
+  } else if (kind === "caps") {
+    // a soft knock-out so a dashed line under the words doesn't run through them
+    g.appendChild(set(document.createElementNS(SVG, "rect"), { x: left - 5, y: cy - 8, width: w + 10, height: 16, rx: 4, fill: opts.fill ?? "#f5f0e7" }));
+  }
+  const t = document.createElementNS(SVG, "text");
+  set(t, {
+    x: kind === "pill" ? left + w / 2 : opts.anchor === "start" ? left : cx,
+    y: cy,
+    "text-anchor": kind === "pill" || opts.anchor !== "start" ? "middle" : "start",
+    "dominant-baseline": "central",
+    fill: opts.color ?? BOARD_INK,
+  });
+  t.style.font = KIND_FONT[kind];
+  if (kind === "caps") t.style.letterSpacing = `${CAPS_SPACING}px`;
+  t.textContent = shown;
+  g.appendChild(t);
+  if (shown !== text.trim()) {
+    // the whole label on hover
+    const tip = document.createElementNS(SVG, "title");
+    tip.textContent = text;
+    g.appendChild(tip);
+  }
+  if (pen) fadeIn(pen, g, kind === "title" ? 260 : 200);
+  return g;
+}
+
+/** Words on the board appear with a soft left-to-right wipe, at about reading pace. */
+export function typeHtml(pen: Pen, node: HTMLElement, instant = false) {
+  node.classList.remove("inked");
+  if (instant) return;
+  const chars = (node.textContent ?? "").trim().length;
+  revealIn(pen, node, Math.min(1400, 260 + chars * 18));
+}
+
+/** A clean shape: its outlines are drawn, then its fill (with its shadow) fades in. */
+export function drawShape(pen: Pen, outlines: SVGGeometryElement[], solid: SVGElement | null, speed = 1.2) {
+  if (solid) solid.style.opacity = "0";
+  for (const p of outlines) stroke(pen, p, speed, 140, 900);
+  if (solid) fadeIn(pen, solid, 220);
+}

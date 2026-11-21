@@ -67,6 +67,15 @@ export type Step = {
   tone?: string;
   /** A natural pause to check in ("Make sense so far?"): Maven waits for a reply. */
   checkin?: boolean;
+  /** Maven's question before teaching ("Did you mean SSR or SSRF?"): the lesson waits for the answer. */
+  clarify?: boolean;
+};
+
+/** Maven wasn't sure what was meant and asked first; answering restarts the lesson the same way. */
+export type Clarify = {
+  ask: string;
+  options: string[];
+  retry: { mode: string; selection?: string; question?: string | null; focus?: string | null; where_text?: string | null };
 };
 
 export type Settings = {
@@ -133,6 +142,7 @@ export const api = {
     prior?: { selection: string; script: string };
     where_text?: string;
     focus?: string; // what the learner said they want (e.g. "visualize the handshake")
+    clarified?: boolean; // answers Maven's clarifying question
   }) => invoke<string>("start_lesson", { args }),
   cancelLesson: () => invoke("cancel_lesson"),
   closeBoard: (keepMarks = false) => invoke("close_board", { keepMarks }),
