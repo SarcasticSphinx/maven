@@ -36,6 +36,45 @@ impl Draw {
     }
 }
 
+/// How long the answer should be, from the plan line's "size". The prompt
+/// gives the step ranges; the harness keeps a hard ceiling a little above
+/// them so a lesson never runs on, while the closing recap still gets through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    /// A fact, a definition, a yes/no, a quick number: 1-3 steps.
+    Short,
+    /// A normal "how does X work" / "explain this" lesson: 6-9 steps.
+    Standard,
+    /// A multi-part question, a proof, an algorithm traced end to end: 10-14 steps.
+    Deep,
+}
+
+impl Size {
+    fn parse(v: Option<&str>) -> Option<Size> {
+        match v.map(|s| s.trim().to_lowercase()).as_deref() {
+            Some("short" | "brief" | "quick" | "s" | "small") => Some(Size::Short),
+            Some("standard" | "normal" | "medium" | "moderate" | "m") => Some(Size::Standard),
+            Some("deep" | "long" | "full" | "detailed" | "l") => Some(Size::Deep),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Size::Short => "short",
+            Size::Standard => "standard",
+            Size::Deep => "deep",
+        }
+    }
+    /// The most teaching steps let through (the recap and a check-in may follow).
+    pub fn max_steps(self) -> usize {
+        match self {
+            Size::Short => 4,
+            Size::Standard => 11,
+            Size::Deep => 16,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clarify {
     pub ask: String,
@@ -48,6 +87,8 @@ pub struct Plan {
     /// This object is the plan line (not a step that asks).
     pub is_plan: bool,
     pub draw: Draw,
+    /// None when the plan didn't say: no ceiling, as before.
+    pub size: Option<Size>,
     pub clarify: Option<Clarify>,
 }
 
@@ -102,7 +143,12 @@ pub fn plan_of(obj: &Value) -> Option<Plan> {
     if !is_plan && clarify.is_none() {
         return None;
     }
-    Some(Plan { is_plan, draw: Draw::parse(m.get("draw").and_then(Value::as_str)), clarify })
+    Some(Plan {
+        is_plan,
+        draw: Draw::parse(m.get("draw").and_then(Value::as_str)),
+        size: Size::parse(m.get("size").and_then(Value::as_str)),
+        clarify,
+    })
 }
 
 /// Keeps the lesson's drawing to what the plan decided.
@@ -245,14 +291,27 @@ pub struct Gate {
     visualize: bool,
     budget: Budget,
     pub planned: Option<Draw>,
+    pub size: Option<Size>,
     pub asked: Option<Clarify>,
+    /// Steps held back because the lesson ran past its size.
+    pub trimmed: usize,
+    recapped: bool,
     /// Steps let through so far.
     pub shown: usize,
 }
 
 impl Gate {
     pub fn new(mode: &str) -> Self {
-        Gate { visualize: mode == "visualize", budget: Budget::new(Draw::Rich), planned: None, asked: None, shown: 0 }
+        Gate {
+            visualize: mode == "visualize",
+            budget: Budget::new(Draw::Rich),
+            planned: None,
+            size: None,
+            asked: None,
+            trimmed: 0,
+            recapped: false,
+            shown: 0,
+        }
     }
 
     /// Done: a question was asked, so nothing more goes through.
@@ -271,6 +330,8 @@ impl Gate {
                 let draw = if self.visualize { Draw::Rich } else { p.draw };
                 self.planned = Some(draw);
                 self.budget = Budget::new(draw);
+                // A picture tour is never cut short.
+                self.size = if self.visualize { p.size.map(|_| Size::Deep) } else { p.size };
             }
             // Only before any teaching: a question in the middle is just said.
             if let Some(c) = p.clarify.filter(|_| self.shown == 0) {
@@ -284,6 +345,19 @@ impl Gate {
         }
         let mut out = vec![];
         for step in expand(obj) {
+            if let Some(cap) = self.size.map(Size::max_steps) {
+                if self.shown >= cap {
+                    // Past its size: only the closing recap still gets through.
+                    let recap = step.get("tone").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("recap"));
+                    if !recap || self.recapped {
+                        self.trimmed += 1;
+                        continue;
+                    }
+                }
+            }
+            if step.get("tone").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("recap")) {
+                self.recapped = true;
+            }
             if let Some(step) = self.budget.shape(step) {
                 self.shown += 1;
                 out.push(Act::Step(step));
@@ -646,5 +720,30 @@ mod tests {
         assert_eq!(heard_terms("a j w t token"), vec!["JWT".to_string()]);
         assert!(heard_terms("hmm psst why gym fly").is_empty());
         assert_eq!(screen_terms("HTTP/2 and TLS 1.3, not Http"), vec!["HTTP", "TLS"]);
+    }
+
+    #[test]
+    fn plan_reads_size() {
+        assert_eq!(plan_of(&json!({"plan": "x", "size": "short"})).unwrap().size, Some(Size::Short));
+        assert_eq!(plan_of(&json!({"plan": "x", "size": "Deep"})).unwrap().size, Some(Size::Deep));
+        assert_eq!(plan_of(&json!({"plan": "x"})).unwrap().size, None);
+    }
+
+    #[test]
+    fn size_caps_steps_but_keeps_the_recap() {
+        let mut g = Gate::new("quick");
+        g.feed(json!({"plan": "a fact", "draw": "none", "size": "short"}), one);
+        let mut shown = 0;
+        for i in 0..8 {
+            shown += g.feed(json!({"say": format!("step {i}")}), one).len();
+        }
+        assert_eq!(shown, Size::Short.max_steps());
+        assert_eq!(g.feed(json!({"say": "So, in short...", "tone": "recap"}), one).len(), 1);
+        assert_eq!(g.feed(json!({"say": "again", "tone": "recap"}), one).len(), 0);
+        assert_eq!(g.trimmed, 5);
+        // no size: no ceiling
+        let mut f = Gate::new("quick");
+        f.feed(json!({"plan": "x"}), one);
+        assert_eq!((0..30).map(|i| f.feed(json!({"say": format!("s{i}")}), one).len()).sum::<usize>(), 30);
     }
 }

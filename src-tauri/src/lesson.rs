@@ -553,15 +553,16 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
         true
     })
     .await;
-    let (planned, asked) = (gate.planned, gate.asked);
+    let (planned, asked, size, trimmed) = (gate.planned, gate.asked, gate.size, gate.trimmed);
     // Keep the model's raw reply of the last lesson, to see what went wrong if one fails.
     let _ = std::fs::create_dir_all(store::path("logs"));
     let _ = std::fs::write(
         store::path("logs/last-lesson.txt"),
         format!(
-            "model: {}\nmode: {mode}\ndraw: {}\ncheck: {}\nasked: {}\n\n{raw}",
+            "model: {}\nmode: {mode}\ndraw: {}\nsize: {} (trimmed {trimmed})\ncheck: {}\nasked: {}\n\n{raw}",
             route.model.label,
             planned.map(|d| d.as_str()).unwrap_or("(no plan line)"),
+            size.map(|s| s.as_str()).unwrap_or("-"),
             check.as_deref().unwrap_or("-"),
             asked.as_ref().map(|c| c.ask.as_str()).unwrap_or("-")
         ),
