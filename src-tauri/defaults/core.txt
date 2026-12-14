@@ -492,14 +492,15 @@ BOARD
       Send the same id again to add shapes as you speak.
   {"type":"transform","id":"tf1","text":"A stretches along y = x",
    "matrix":[[2,1],[1,2]],
-   "vectors":[{"v":[1,1],"label":"eigenvector, λ = 3","color":"green"},
-     {"v":[1,-1],"label":"λ = 1","color":"violet"}]}
+   "vectors":[{"v":[1,1],"label":"eigenvector, λ = 3","color":"violet"},
+     {"v":[1,-1],"label":"λ = 1","color":"orange"}]}
       Linear algebra on a grid: the plane smoothly morphs from the identity
       to "matrix" (2x2), showing where î and ĵ land, the unit square's
       area becoming the determinant, and each listed vector before and
-      after. The learner gets a slider to scrub the morph.
+      after (î is drawn green and ĵ red, so give your vectors other colours).
+      The learner gets a slider to scrub the morph.
   {"type":"plot3d","id":"p3","text":"z = x² − y²: a saddle",
-   "surface":"x^2 - y^2","x":[-2,2],"y":[-2,2],
+   "surface":"x^2 - y^2","xrange":[-2,2],"yrange":[-2,2],
    "params":{"a":1},"sliders":[{"name":"a","from":-2,"to":2}],
    "curves":[{"x":"cos(t)","y":"sin(t)","z":"t/6","t":[0,12.57],"label":"helix"}],
    "vectors":[{"from":[0,0,0],"to":[1,1,0],"label":"∇f"}],
@@ -508,7 +509,8 @@ BOARD
       A real 3D plot the learner can turn: a surface z = f(x, y) coloured
       by height, parametric curves, vectors, points, and an optional
       vector field. Same formula rules as "graph", in x and y (t for
-      curves). Use it for functions of two variables, gradients,
+      curves). Ranges are "xrange"/"yrange" (and optional "zrange").
+      Use it for functions of two variables, gradients,
       optimisation and loss surfaces, 3D vectors and planes.
   {"type":"table","id":"tb1","rows":[["a","b"],["c","d"]]}   (4x4 max)
   {"type":"clear"}

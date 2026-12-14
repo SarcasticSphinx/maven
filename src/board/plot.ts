@@ -314,6 +314,63 @@ export function compile(src: string, params: Record<string, number> = {}, xVar?:
   return build(ast);
 }
 
+/**
+ * Compile a formula of several variables (x and y for a surface, t for a
+ * curve). Same whitelist as `compile`: no eval, unknown names are an error.
+ */
+export function compileVars(src: string, vars: string[], params: Record<string, number> = {}): (...v: number[]) => number {
+  if (typeof src !== "string" && typeof src !== "number") throw new FormulaError("formula is not text");
+  const ast = new Parser(tokenize(String(src))).parse();
+  const build = (n: Node): ((v: number[]) => number) => {
+    switch (n.k) {
+      case "num": {
+        const c = n.v;
+        return () => c;
+      }
+      case "var": {
+        const i = vars.indexOf(n.name);
+        if (i >= 0) return (v) => v[i];
+        if (own(params, n.name)) {
+          const c = Number(params[n.name]);
+          if (!Number.isFinite(c)) throw new FormulaError(`"${n.name}" in params is not a number`);
+          return () => c;
+        }
+        const c = CONSTS.get(n.name) ?? CONSTS.get(n.name.toLowerCase());
+        if (c !== undefined) return () => c;
+        throw new FormulaError(`unknown name "${n.name}"`);
+      }
+      case "neg": {
+        const a = build(n.a);
+        return (v) => -a(v);
+      }
+      case "bin": {
+        const a = build(n.a);
+        const b = build(n.b);
+        switch (n.op) {
+          case "+":
+            return (v) => a(v) + b(v);
+          case "-":
+            return (v) => a(v) - b(v);
+          case "*":
+            return (v) => a(v) * b(v);
+          case "/":
+            return (v) => a(v) / b(v);
+          default:
+            return (v) => Math.pow(a(v), b(v));
+        }
+      }
+      case "call": {
+        const f = FUNCS.get(n.fn)!;
+        if (n.args.length < f.min || n.args.length > f.max) throw new FormulaError(`${n.fn}() takes ${f.min === f.max ? f.min : `${f.min}-${f.max}`} arguments`);
+        const args = n.args.map(build);
+        return (v) => f.f(...args.map((g) => g(v)));
+      }
+    }
+  };
+  const f = build(ast);
+  return (...v: number[]) => f(v);
+}
+
 // ---------------------------------------------------------------- ticks
 
 /** Round tick values: steps of 1, 2 or 5 times a power of ten, about `target` of them. */

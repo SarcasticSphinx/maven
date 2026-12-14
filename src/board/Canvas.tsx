@@ -27,8 +27,10 @@ import { stillObject } from "./iso/still";
 import { cardSize, modelFrom, solve } from "./iso/solve";
 import { describe as describeScene, type SceneIn } from "./iso/spec";
 import { buildPlot, describeGraph, PLOT_H, PLOT_W, type GraphSpec } from "./plot";
+import { describeWidget, mergeWidget, Sliders, slidersOf, useParams, WIDGET_TYPES, WidgetNode } from "./widgets/Widgets";
+import { describeStructure, type StructSpec } from "./widgets/structure";
 
-const NODE_TYPES = new Set(["write", "formula", "box", "graph", "table", "icon", "code", "sequence", "model3d", "scene"]);
+const NODE_TYPES = new Set(["write", "formula", "box", "graph", "table", "icon", "code", "sequence", "model3d", "scene", ...WIDGET_TYPES]);
 /** The steps a scene has received so far (each step is the item as the lesson sent it). */
 const sceneSteps = (it: BoardItem): SceneIn[] => (Array.isArray(it.history) && it.history.length ? (it.history as SceneIn[]) : [it as unknown as SceneIn]);
 // Panels: a board can hold several "whiteboards" side by side, joined by wires.
@@ -191,6 +193,12 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           };
           continue;
         }
+        if (at >= 0 && WIDGET_TYPES.has(item.type) && next[at].type === item.type) {
+          // A widget sent again moves to its new state (the next step of a sort,
+          // one more line of a derivation); it animates the change itself.
+          next[at] = mergeWidget(next[at], item);
+          continue;
+        }
         if (at >= 0 && item.type === "graph" && next[at].type === "graph") {
           // A graph sent again keeps its curves and adds the new ones (a curve
           // with the same name is replaced), so a lesson can add one curve per
@@ -272,6 +280,8 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           if (i.type === "code") return `${i.id}: code ${i.lang ?? ""} "${(i.text ?? "").split("\n")[0]}…"`;
           if (i.type === "icon") return `${i.id}: icon ${i.icon ?? ""} "${i.text ?? ""}"${i.in ? ` in ${i.in}` : ""}`;
           if (i.type === "graph") return `${i.id}: ${describeGraph(i as GraphSpec)}`;
+          if (i.type === "structure") return `${i.id}: ${describeStructure(i as unknown as StructSpec)}`;
+          if (WIDGET_TYPES.has(i.type)) return `${i.id}: ${describeWidget(i)}`;
           if (DECOR_TYPES.has(i.type)) return `${i.id}: ${i.type} on ${i.target}`;
           const label = i.text ?? i.latex ?? i.rows?.map((r) => r.join(" | ")).join(" / ") ?? i.type;
           return `${i.id}: ${i.type}${i.shape ? ` (${i.shape})` : ""} "${label}"`;
@@ -731,6 +741,20 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
               }),
             Math.max(0, at - performance.now()),
           );
+        } else if (WIDGET_TYPES.has(it.type) && !drawn.current.has(id)) {
+          // Widgets animate themselves; the pen only says when they start.
+          drawn.current.add(id);
+          written.current.add(id);
+          const instantly = restored.current.has(id);
+          const [at] = instantly ? [performance.now()] : P.slot(650);
+          setTimeout(
+            () =>
+              whenPlaying(() => {
+                if (instantly) el.dataset.now = "1";
+                el.dataset.go = "1";
+              }),
+            Math.max(0, at - performance.now()),
+          );
         } else if (it.type === "model3d" && !started3d.current.has(id)) {
           started3d.current.add(id);
           drawn.current.add(id);
@@ -1131,6 +1155,8 @@ function drawPlot(s: SVGSVGElement, item: BoardItem) {
 function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: (it: BoardItem, at?: AskAt) => void }) {
   const graphRef = useRef<SVGSVGElement>(null);
   const seqRef = useRef<SVGSVGElement>(null);
+  // a graph's params, moved live by its sliders
+  const [graphParams, setGraphParam] = useParams(item);
   // Click a drawing to ask about it (but not when selecting words to drill into).
   const ask = onAsk
     ? {
@@ -1193,8 +1219,8 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
   // Layout effect: the paths must exist before the canvas schedules them on the pen.
   useLayoutEffect(() => {
     if (item.type !== "graph" || !graphRef.current) return;
-    drawPlot(graphRef.current, item);
-  }, [item]);
+    drawPlot(graphRef.current, { ...item, params: graphParams });
+  }, [item, graphParams]);
 
   const ink = item.type === "write" && item.color && STROKES[item.color] ? { color: STROKES[item.color] } : {};
 
@@ -1262,6 +1288,7 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
       </div>
     );
   }
+  if (WIDGET_TYPES.has(item.type)) return <WidgetNode item={item} refFn={refFn} onAsk={onAsk} />;
   if (item.type === "model3d") return <Model3DNode item={item} refFn={refFn} onAsk={onAsk} />;
   if (item.type === "scene") return <SceneNode item={item} refFn={refFn} onAsk={onAsk} />;
 
@@ -1278,6 +1305,7 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
     return (
       <div ref={refFn} data-id={item.id} className="node graph">
         <svg ref={graphRef} width={PLOT_W} height={PLOT_H} />
+        <Sliders specs={slidersOf(item)} values={graphParams} onChange={setGraphParam} />
         {item.text && <div className="graph-label">{item.text}</div>}
       </div>
     );
