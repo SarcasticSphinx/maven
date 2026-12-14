@@ -10,6 +10,7 @@ mod voicewords;
 mod lesson;
 mod llm;
 mod selftest;
+mod evals;
 mod native;
 mod store;
 mod tts;
@@ -1417,6 +1418,7 @@ async fn benchmark(state: tauri::State<'_, AppState>) -> Result<Vec<Value>, Stri
                         cost: llm::cost(model, &u, false),
                         ttft_ms: first.unwrap_or(0) as u64,
                         total_ms: t0.elapsed().as_millis() as u64,
+                        ..Default::default()
                     });
                 }
                 Err(e) => {
@@ -1618,6 +1620,12 @@ pub fn run() {
     if let Some(i) = args.iter().position(|a| a == "--live-test") {
         let out = args.get(i + 1).cloned().unwrap_or_else(|| store::path("logs/live-test.json").to_string_lossy().into_owned());
         std::process::exit(selftest::run(&out));
+    }
+    // `Maven --eval <questions.json> [out-dir]`: the lesson eval (see evals.rs).
+    if let Some(i) = args.iter().position(|a| a == "--eval") {
+        let questions = args.get(i + 1).cloned().unwrap_or_default();
+        let out = args.get(i + 2).cloned().unwrap_or_else(|| store::path("evals/latest").to_string_lossy().into_owned());
+        std::process::exit(evals::run(&questions, &out));
     }
     store::ensure().expect("cannot create ~/Maven");
     let settings = store::load_settings();

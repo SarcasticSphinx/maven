@@ -18,7 +18,11 @@ export type IconFn = (name: string) => string | null; // inner markup of a 24x24
  */
 const widthCache = new Map<string, number>();
 let ctx2d: CanvasRenderingContext2D | null | undefined;
+/** Width of a scene label as set: names (bold) in Fredoka, measured on a canvas;
+ *  everything else in the code font, monospaced at 0.6 em (monoMeasure, exact,
+ *  since a canvas can't set Recursive's Mono axis). */
 export const canvasMeasure: Measure & { key?: string } = (t, px, bold) => {
+  if (!bold) return monoMeasure(t, px);
   if (ctx2d === undefined) {
     try {
       ctx2d = typeof document !== "undefined" ? document.createElement("canvas").getContext("2d") : null;
@@ -30,9 +34,9 @@ export const canvasMeasure: Measure & { key?: string } = (t, px, bold) => {
   const k = `${px}|${bold ? 1 : 0}|${t}`;
   let w = widthCache.get(k);
   if (w === undefined) {
-    ctx2d.font = `${bold ? 700 : 400} ${px}px "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace`;
-    // never narrower than the model, which already leaves room for the pill's own slack
-    w = Math.max(ctx2d.measureText(t).width, monoMeasure(t, px, bold) * 0.97);
+    ctx2d.font = `600 ${px}px "Fredoka Variable", "Fredoka", -apple-system, system-ui, sans-serif`;
+    // a hair of slack for rounding; never absurdly narrow (a font that hasn't arrived)
+    w = Math.max(ctx2d.measureText(t).width * 1.02 + 1, monoMeasure(t, px) * 0.6);
     if (widthCache.size > 5000) widthCache.clear();
     widthCache.set(k, w);
   }
@@ -41,11 +45,17 @@ export const canvasMeasure: Measure & { key?: string } = (t, px, bold) => {
 canvasMeasure.key = "canvas";
 // widths taken before the label font arrived are retaken once it has
 if (typeof document !== "undefined" && document.fonts?.ready) void document.fonts.ready.then(() => widthCache.clear());
-export type SceneOpts = { onPick?: (label: string) => void; icon: IconFn; maxW?: number; maxH?: number; minW?: number; minH?: number; measure?: Measure; ownSize?: boolean };
+/** Where a part was clicked: its id and the pointer's place on screen. */
+export type PickAt = { id: string; x: number; y: number };
+export type SceneOpts = { onPick?: (label: string, at: PickAt) => void; icon: IconFn; maxW?: number; maxH?: number; minW?: number; minH?: number; measure?: Measure; ownSize?: boolean };
 export type SceneHandle = {
   start: (instant: boolean) => void;
+  /** Maven paused: parts still to come wait (true) until it carries on (false). */
+  pause: (on: boolean) => void;
   update: (steps: SceneIn[]) => void;
   focus: (on?: string | string[] | null) => void;
+  /** Maven is working on this part (a question about it): a marching ring around it; null clears it. */
+  busy: (id: string | null) => void;
   turn: (by: number) => void;
   size: () => CardSize;
   frame: () => Frame | null;
@@ -184,7 +194,8 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   // ---------------------------------------------------------------- DOM
   host.classList.add("iso");
   host.replaceChildren();
-  const svg = sv("svg", { class: "iso-svg", "aria-hidden": "true" }, host);
+  const stage = el("div", "iso-stage", host);
+  const svg = sv("svg", { class: "iso-svg", "aria-hidden": "true" }, stage);
   const defs = sv("defs", {}, svg);
   defs.innerHTML =
     `<filter id="${uid}-blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3.2"/></filter>` +
@@ -197,6 +208,8 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   const grid = sv("path", { class: "iso-grid", fill: "none", "vector-effect": "non-scaling-stroke" }, gridCam);
   const cam = sv("g", { class: "iso-cam" }, svg);
   const lGround = sv("g", { class: "iso-ground" }, cam);
+  const busyRing = sv("path", { class: "iso-busy", fill: "none", "vector-effect": "non-scaling-stroke" }, lGround);
+  busyRing.style.display = "none";
   const lShadow = sv("g", { class: "iso-shadow", filter: `url(#${uid}-blur)` }, cam);
   const lLinks = sv("g", { class: "iso-links" }, cam);
   const lPackets = sv("g", { class: "iso-packets" }, cam);
@@ -205,13 +218,23 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   const lFront = sv("g", { class: "iso-links-front" }, cam);
   const lLeaders = sv("path", { class: "iso-leaders", fill: "none" }, cam);
   const lLeaderDots = sv("path", { class: "iso-leader-dots" }, cam);
-  const labels = el("div", "iso-labels", host);
+  const labels = el("div", "iso-labels", stage);
   const hud = el("div", "iso-hud", host);
   const caption = el("div", "iso-caption", hud);
   const metricsEl = el("div", "iso-metrics", hud);
   const infoEl = el("div", "iso-info", hud);
   const legendEl = el("div", "iso-legend", hud);
   const tools = el("div", "iso-tools", hud);
+  const btnOut = el("button", "iso-btn", tools);
+  const btnIn = el("button", "iso-btn", tools);
+  const btnFit = el("button", "iso-btn iso-fit", tools);
+  btnOut.title = "Zoom out";
+  btnIn.title = "Zoom in (or pinch)";
+  btnFit.title = "Show the whole picture";
+  btnOut.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14"/></svg>`;
+  btnIn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14M12 5v14"/></svg>`;
+  btnFit.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>`;
+  btnFit.style.display = "none";
   const btnL = el("button", "iso-btn", tools);
   const btnR = el("button", "iso-btn", tools);
   btnL.title = "Turn left";
@@ -232,6 +255,16 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   let yawGoal = 0;
   let dirty = true;
   let focusSet: Set<string> | null = null;
+  /** The part Maven is answering a question about (marked with a ring), if any. */
+  let busyId: string | null = null;
+  /** A view the learner zoomed or moved by hand; null: the camera shows the whole picture. */
+  let userCam: { x: number; y: number; z: number } | null = null;
+  /** The zoom that shows the whole picture (from the last aim). */
+  let fitZ = 1;
+  /** When Maven was paused (parts due after it wait), or null while it talks. */
+  let pausedAt: number | null = null;
+  /** The build's clock: it stands still while Maven is paused. */
+  const buildNow = () => pausedAt ?? performance.now();
   /** The focus that applies now: requested ids that are in the scene (a step may ask before its nodes arrive). */
   const liveFocus = (): Set<string> | null => {
     if (!focusSet) return null;
@@ -383,7 +416,7 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   const restFrame = () => {
     const lf = liveFocus();
     // What is (or is about to be) on the floor; before anything has appeared, the first part to come.
-    const now = performance.now();
+    const now = buildNow();
     let shown = model.nodes.filter((n) => {
       const a = anim.get(n.id);
       return !started || !a || a.born === -Infinity || a.born <= now + 150;
@@ -397,41 +430,39 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
     if (!rest || rest.key !== key) rest = { key, f: buildFrame(model, layout, makeView(yawGoal), measure, hidden, { focus: lf }) };
     return rest.f;
   };
+  /** Keep a hand-set view on the picture: part of it always stays in the card. */
+  const clampView = (c: { x: number; y: number; z: number }) => {
+    const b = restFrame().bounds;
+    const W = host.clientWidth || size.w;
+    const H = host.clientHeight || size.h;
+    const z = Math.min(fitZ * 3.5, Math.max(fitZ * 0.85, c.z));
+    let { x, y } = c;
+    const m = Math.min(120, W / 3, H / 3);
+    const x0 = x + b.x0 * z;
+    const x1 = x + b.x1 * z;
+    const y0 = y + b.y0 * z;
+    const y1 = y + b.y1 * z;
+    if (x1 < m) x += m - x1;
+    if (x0 > W - m) x -= x0 - (W - m);
+    if (y1 < m) y += m - y1;
+    if (y0 > H - m) y -= y0 - (H - m);
+    return { x, y, z };
+  };
   const aimCamera = (snap: boolean) => {
     const fr = restFrame();
-    let b = fr.bounds;
-    let maxZ = 1.45;
-    const fs = liveFocus();
-    if (fs) {
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const n of fr.nodes)
-        if (fs.has(n.id)) {
-          x0 = Math.min(x0, n.bb.x0);
-          y0 = Math.min(y0, n.bb.y0);
-          x1 = Math.max(x1, n.bb.x1);
-          y1 = Math.max(y1, n.bb.y1);
-        }
-      for (const p of fr.pills)
-        if (p.node && fs.has(p.node)) {
-          x0 = Math.min(x0, p.rect.x);
-          y0 = Math.min(y0, p.rect.y);
-          x1 = Math.max(x1, p.rect.x + p.rect.w);
-          y1 = Math.max(y1, p.rect.y + p.rect.h);
-        }
-      if (Number.isFinite(x0)) {
-        const pad = 30;
-        b = { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
-        maxZ = 1.7;
-      }
-    }
-    const c = fitBox(b, maxZ, fs ? null : fr);
-    camGoal.x = c.x;
-    camGoal.y = c.y;
-    camGoal.z = c.z;
+    // Always the whole picture. A focus dims everything else instead of zooming
+    // past it, so nothing is ever cut off at the card's edge; a closer look is
+    // the learner's own zoom (pinch, Command-scroll, or the + key).
+    const c = fitBox(fr.bounds, 1.45, fr);
+    fitZ = c.z;
+    const goal = userCam ? (userCam = clampView(userCam)) : c;
+    camGoal.x = goal.x;
+    camGoal.y = goal.y;
+    camGoal.z = goal.z;
     if (snap || !camInit) {
-      camNow.x = c.x;
-      camNow.y = c.y;
-      camNow.z = c.z;
+      camNow.x = goal.x;
+      camNow.y = goal.y;
+      camNow.z = goal.z;
       camInit = true;
     }
   };
@@ -472,6 +503,13 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
       const v = p.meter ?? 0;
       const col = v > 85 ? "#e7766b" : v > 65 ? "#efb25a" : "#8fca7d";
       return `${iconSvg("cpu", 13, 2.2)}<span class="iso-bar"><i style="width:${v}%;background:${col}"></i></span><span>${v}%</span>`;
+    }
+    if (p.kind === "link" && p.flow) {
+      // the same dot as the packets on this link (and the legend); both ways: half and half
+      if (p.flow === "both") return `<i class="iso-fd" style="background:linear-gradient(90deg, ${FLOW.request.fill} 50%, ${FLOW.response.fill} 50%)"></i><span>${esc(p.text)}</span>`;
+      const fl = FLOW[p.flow] ?? FLOW.request;
+      const dot = fl.ring ? `<i class="iso-fd" style="border-color:${fl.fill};background:transparent"></i>` : `<i class="iso-fd${fl.shape === "square" ? " iso-sq" : ""}" style="background:${fl.fill}"></i>`;
+      return `${dot}<span>${esc(p.text)}</span>`;
     }
     return `${p.icon ? iconSvg(p.icon, 13, 2.4) : ""}<span>${esc(p.text)}</span>`;
   };
@@ -544,6 +582,25 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
         tintEls.delete(n.id);
       }
     });
+    // the part Maven is thinking about: a marching ring on the floor around it
+    const bn = busyId ? fr.nodes.find((n) => n.id === busyId) : null;
+    if (bn) {
+      let ring: P2[];
+      if (bn.shadow && bn.shadow.length > 2) {
+        const cx = bn.shadow.reduce((t, p) => t + p[0], 0) / bn.shadow.length;
+        const cy = bn.shadow.reduce((t, p) => t + p[1], 0) / bn.shadow.length;
+        ring = bn.shadow.map(([x, y]) => [cx + (x - cx) * 1.3, cy + (y - cy) * 1.3] as P2);
+      } else
+        ring = [
+          [bn.bb.x0 - 8, bn.bb.y0 - 8],
+          [bn.bb.x1 + 8, bn.bb.y0 - 8],
+          [bn.bb.x1 + 8, bn.bb.y1 + 8],
+          [bn.bb.x0 - 8, bn.bb.y1 + 8],
+        ];
+      busyRing.setAttribute("d", poly(ring));
+      busyRing.style.display = "";
+      if (lGround.lastElementChild !== busyRing) lGround.appendChild(busyRing);
+    } else busyRing.style.display = "none";
 
     // zones
     const zWant = new Set(fr.zones.map((z) => z.key));
@@ -716,10 +773,13 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
         pillEls.set(p.key, e);
         fadeIn(e.div, 0.05, 0.35);
       }
-      const key = JSON.stringify([p.text, p.icon, p.meter, p.state]);
+      const key = JSON.stringify([p.text, p.icon, p.meter, p.state, p.flow]);
       if (key !== e.key) {
         e.key = key;
         e.div.innerHTML = pillHtml(p);
+        // a link label is edged in its flow's colour
+        if (p.kind === "link" && p.flow) e.div.style.setProperty("--iso-edge", p.flow === "both" ? "#b9ae9e" : (FLOW[p.flow] ?? FLOW.request).fill);
+        else e.div.style.removeProperty("--iso-edge");
         if (p.full !== p.text) e.div.title = p.full;
         else e.div.removeAttribute("title");
       }
@@ -824,12 +884,18 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
     // objects popping in and sliding to new places
     for (const a of anim.values()) {
       if (!started || a.born === Infinity) continue;
-      if (a.s < 1 && now >= a.born) {
+      // until it has fully landed: the pop overshoots past 1 on the way, so
+      // stopping at the first frame >= 1 would leave it stuck mid-bounce
+      // (while paused, only parts already on their way finish landing)
+      if (now >= a.born && (pausedAt === null || a.born <= pausedAt) && (a.s !== 1 || a.op !== 1)) {
         const t = (now - a.born) / 520;
-        const s = t <= 0 ? 0 : pop(t);
-        if (t >= 1) a.s = 1;
-        else a.s = Math.max(0.0001, s);
-        a.op = clamp01((now - a.born) / 160);
+        if (t >= 1) {
+          a.s = 1;
+          a.op = 1;
+        } else {
+          a.s = Math.max(0.0001, t <= 0 ? 0 : pop(t));
+          a.op = clamp01((now - a.born) / 160);
+        }
         changed = true;
       }
       if (a.moveT > 0) {
@@ -918,7 +984,7 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
 
   /** Every node gets an entry: hidden until the lesson starts, then popping in one after another. */
   const bornAll = (instant: boolean) => {
-    const now = performance.now();
+    const now = buildNow();
     const fresh: SModel["nodes"] = [];
     for (const n of model.nodes) {
       let a = anim.get(n.id);
@@ -1022,6 +1088,51 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   let downY = 0;
   let yaw0 = 0;
   let moved = 0;
+  /** Zoomed in: a drag moves the view (from here) instead of turning the scene. */
+  let panFrom: { x: number; y: number; sc: number } | null = null;
+  const syncZoom = () => {
+    host.classList.toggle("zoomed", !!userCam);
+    btnFit.style.display = userCam ? "" : "none";
+  };
+  /** Zoom by `k`, keeping the card point (sx, sy) where it is. */
+  const zoomAt = (k: number, sx: number, sy: number) => {
+    const base = userCam ?? { x: camGoal.x, y: camGoal.y, z: camGoal.z };
+    const z = Math.min(fitZ * 3.5, Math.max(fitZ * 0.85, base.z * k));
+    const r = z / base.z;
+    const next = { x: sx - (sx - base.x) * r, y: sy - (sy - base.y) * r, z };
+    userCam = Math.abs(z - fitZ) / fitZ < 0.03 ? null : clampView(next);
+    syncZoom();
+    aimCamera(false);
+    kick();
+  };
+  const moveView = (x: number, y: number) => {
+    if (!userCam) return;
+    userCam = clampView({ ...userCam, x, y });
+    camGoal.x = camNow.x = userCam.x;
+    camGoal.y = camNow.y = userCam.y;
+    camGoal.z = camNow.z = userCam.z;
+    applyCam();
+  };
+  const cardScale = () => {
+    const r = host.getBoundingClientRect();
+    return r.width / (host.offsetWidth || r.width || 1); // the board itself may be zoomed
+  };
+  const onWheel = (e: WheelEvent) => {
+    if (e.ctrlKey || e.metaKey) {
+      // a pinch on the trackpad, or Command-scroll: zoom the scene at the pointer
+      e.preventDefault();
+      e.stopPropagation();
+      const r = host.getBoundingClientRect();
+      const sc = cardScale();
+      zoomAt(Math.exp(-e.deltaY * 0.012), (e.clientX - r.left) / sc, (e.clientY - r.top) / sc);
+    } else if (userCam) {
+      // zoomed in: scrolling moves around the scene (otherwise the board scrolls)
+      e.preventDefault();
+      e.stopPropagation();
+      const sc = cardScale();
+      moveView(userCam.x - e.deltaX / sc, userCam.y - e.deltaY / sc);
+    }
+  };
   const toWorld2 = (e: PointerEvent): P2 => {
     const r = host.getBoundingClientRect();
     const sc = r.width / (host.offsetWidth || r.width || 1); // the board itself may be zoomed
@@ -1036,6 +1147,7 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
     downX = e.clientX;
     downY = e.clientY;
     yaw0 = yawGoal;
+    panFrom = userCam ? { x: userCam.x, y: userCam.y, sc: cardScale() } : null;
     try {
       host.setPointerCapture(e.pointerId);
     } catch {
@@ -1052,6 +1164,11 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
     }
     const dx = e.clientX - downX;
     moved = Math.max(moved, Math.abs(dx) + Math.abs(e.clientY - downY));
+    if (moved > 4 && panFrom) {
+      host.classList.add("turning");
+      moveView(panFrom.x + dx / panFrom.sc, panFrom.y + (e.clientY - downY) / panFrom.sc);
+      return;
+    }
     if (moved > 4) {
       host.classList.add("turning");
       yawGoal = yaw0 - dx * 0.42;
@@ -1065,6 +1182,7 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
     if (!dragging) return;
     dragging = false;
     host.classList.remove("turning");
+    if (moved > 4 && panFrom) return;
     if (moved > 4) {
       // settle on the nearest corner view
       yawGoal = Math.round(yawGoal / 90) * 90;
@@ -1075,7 +1193,7 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
     if (!frame || !opts.onPick) return;
     const [x, y] = toWorld2(e);
     const hit = hitTest(frame, x, y);
-    if (hit) opts.onPick(hit.node.label || hit.node.word || hit.node.obj || "this part");
+    if (hit) opts.onPick(hit.node.label || hit.node.word || hit.node.obj || "this part", { id: hit.node.id, x: e.clientX, y: e.clientY });
   };
   const onCancel = () => {
     if (!dragging) return;
@@ -1089,7 +1207,11 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   host.addEventListener("pointermove", onMove);
   host.addEventListener("pointerup", onUp);
   host.addEventListener("pointercancel", onCancel);
+  host.addEventListener("wheel", onWheel, { passive: false });
   const turn = (by: number) => {
+    // a new corner is a new picture: back to the whole view
+    userCam = null;
+    syncZoom();
     yawGoal = Math.round((yawGoal + by) / 90) * 90;
     dirty = true;
     renderNow();
@@ -1101,6 +1223,22 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
   btnR.addEventListener("click", (e) => {
     e.stopPropagation();
     turn(90);
+  });
+  const centre = (): [number, number] => [(host.clientWidth || size.w) / 2, (host.clientHeight || size.h) / 2];
+  btnIn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    zoomAt(1.3, ...centre());
+  });
+  btnOut.addEventListener("click", (e) => {
+    e.stopPropagation();
+    zoomAt(1 / 1.3, ...centre());
+  });
+  btnFit.addEventListener("click", (e) => {
+    e.stopPropagation();
+    userCam = null;
+    syncZoom();
+    aimCamera(false);
+    kick();
   });
   const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
     aimCamera(true);
@@ -1136,11 +1274,35 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
       const same = next.length === steps.length && next.every((s, i) => s === steps[i]);
       if (same) return;
       steps = next.slice();
+      // the lesson moved on: show the whole picture again so nothing new is missed
+      userCam = null;
+      syncZoom();
       rebuild(false);
     },
     focus(on) {
       const ids = (Array.isArray(on) ? on : on ? [on] : []).filter((id) => typeof id === "string" && id && id !== "all");
       focusSet = ids.length ? new Set(ids) : null;
+      dirty = true;
+      renderNow();
+    },
+    busy(id) {
+      busyId = id;
+      dirty = true;
+      renderNow();
+    },
+    pause(on) {
+      const now = performance.now();
+      if (on) {
+        if (pausedAt === null) pausedAt = now;
+        return;
+      }
+      if (pausedAt === null) return;
+      // carry on: everything that was still to come moves later by the pause
+      const from = pausedAt;
+      const d = now - from;
+      pausedAt = null;
+      for (const a of anim.values()) if (Number.isFinite(a.born) && a.born > from) a.born += d;
+      rest = null;
       dirty = true;
       renderNow();
     },
@@ -1157,6 +1319,7 @@ export function mountScene(host: HTMLElement, steps0: SceneIn[], opts: SceneOpts
       host.removeEventListener("pointermove", onMove);
       host.removeEventListener("pointerup", onUp);
       host.removeEventListener("pointercancel", onCancel);
+      host.removeEventListener("wheel", onWheel);
       host.replaceChildren();
       host.classList.remove("iso");
     },

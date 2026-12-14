@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { PlotAxis, PlotMark, PlotSeries } from "../board/plot";
 
 export type BoardItem = {
   type: string;
@@ -10,6 +11,11 @@ export type BoardItem = {
   to?: string;
   target?: string;
   points?: [number, number][];
+  // graph: a real plot (see board/plot.ts)
+  axes?: { x?: PlotAxis; y?: PlotAxis };
+  series?: PlotSeries[]; // curves from formulas ("expr") or "points"
+  params?: Record<string, number>; // named numbers the formulas use
+  marks?: PlotMark[]; // labelled reference lines
   rows?: string[][];
   label?: string;
   shape?: string; // rect, ellipse, diamond, triangle, hexagon, parallelogram, cylinder, cloud, document, person, note

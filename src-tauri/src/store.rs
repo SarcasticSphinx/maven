@@ -324,6 +324,24 @@ pub struct UsageRow {
     pub cost: f64,
     pub ttft_ms: u64,
     pub total_ms: u64,
+    /// Where the wait went, in ms after the lesson started (absent in older
+    /// rows): the request sent (screen read done), the first byte of the reply,
+    /// the first hidden reasoning, the first visible text. `ttft_ms` is the
+    /// first step shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_byte_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_think_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_text_ms: Option<u64>,
+    /// Hidden reasoning tokens (counted in `output`), when the provider reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<u64>,
+    /// Which upstream served it (OpenRouter names one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
 }
 
 pub fn log_usage(row: &UsageRow) {

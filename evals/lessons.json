@@ -1,0 +1,486 @@
+{
+  "version": 1,
+  "note": "Maven's lesson eval set: questions across fields (mostly engineering), each with the page on screen, what the learner selected or said, how many parts the question has, whether asking first is acceptable, the kind of visual a strong lesson needs, and a checklist of what a full answer must show. Run with: maven --eval evals/lessons.json <out-dir> (see src-tauri/src/evals.rs).",
+  "cases": [
+    {
+      "id": "ee-rc-charge", "group": "engineering", "field": "electrical", "pattern": "quantity over time",
+      "mode": "ask", "app": "Google Chrome", "title": "RC circuits: charging a capacitor",
+      "page": "When a capacitor charges through a resistor from a DC source, the voltage across it rises quickly at first and then levels off. The product RC is called the time constant and sets how fast the circuit responds.",
+      "selection": "", "said": "why does the capacitor voltage rise fast and then slow down",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Voltage follows V(t) = Vs(1 - e^(-t/RC)): fast at first, then levelling off", "Current is largest at the start and falls as the capacitor voltage approaches the source voltage", "After one time constant RC the voltage is about 63% of the source; about 99% after 5 RC", "A plot of voltage (and current) against time with titled axes and units"]
+    },
+    {
+      "id": "ee-opamp-inverting", "group": "engineering", "field": "electrical", "pattern": "mechanism",
+      "mode": "quick", "app": "Google Chrome", "title": "Op-amp configurations",
+      "page": "In the inverting amplifier the input signal goes through Rin to the inverting input while Rf feeds the output back to the same node; the non-inverting input is grounded. The gain is set by the two resistors.",
+      "selection": "inverting amplifier", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["The circuit: input through Rin to the minus input, Rf from output back to the minus input, plus input grounded", "Virtual ground: negative feedback holds the minus input at about 0 V", "The same current flows through Rin and Rf, giving Vout = -(Rf/Rin) * Vin", "A worked example with numbers (e.g. Rf = 10 kOhm, Rin = 1 kOhm gives a gain of -10)"]
+    },
+    {
+      "id": "ee-transformer", "group": "engineering", "field": "electrical", "pattern": "mechanism",
+      "mode": "ask", "app": "Google Chrome", "title": "Transformers",
+      "page": "A transformer has two coils wound on a shared iron core. Power stations step voltage up for transmission and substations step it down for homes.",
+      "selection": "", "said": "how does a transformer step up voltage and why does it only work with AC",
+      "parts": 2, "ask_ok": false, "visual": "any",
+      "must": ["A changing current in the primary makes a changing magnetic flux in the core", "The changing flux induces a voltage in the secondary (Faraday's law)", "The turns ratio sets the voltage ratio, Vs/Vp = Ns/Np, and current scales the other way (power is conserved)", "With DC the flux is constant, so nothing is induced: this answers why it needs AC"]
+    },
+    {
+      "id": "ee-three-phase", "group": "engineering", "field": "electrical", "pattern": "change of representation",
+      "mode": "ask", "app": "Google Chrome", "title": "Three-phase power distribution",
+      "page": "Three-phase systems carry three sinusoidal voltages offset by 120 degrees from each other. They deliver constant total power to balanced loads and need less conductor material than single-phase systems.",
+      "selection": "", "said": "what does 120 degrees apart actually mean and why is three phase better",
+      "parts": 2, "ask_ok": false, "visual": "plot",
+      "must": ["Three sine waves of equal amplitude shifted by a third of a cycle (120 degrees), on one shared, labeled time axis", "In a balanced system the three voltages add to zero at every instant", "Total power into a balanced load is constant instead of pulsing as in single phase", "Less conductor material for the same power"]
+    },
+    {
+      "id": "ee-mosfet-switch", "group": "engineering", "field": "electrical", "pattern": "mechanism",
+      "mode": "quick", "app": "Google Chrome", "title": "Transistors as switches",
+      "page": "An enhancement-mode N-channel MOSFET acts as an electrically controlled switch: when the gate-source voltage exceeds the threshold voltage, a conductive channel forms between drain and source.",
+      "selection": "MOSFET acts as an electrically controlled switch", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Gate voltage above threshold creates a conducting channel between drain and source", "The gate is insulated: it is controlled by an electric field and draws almost no current", "Off: no channel and very high resistance; on: low resistance R_DS(on)", "A labeled drawing of the device or a switching circuit (e.g. driving a motor or LED)"]
+    },
+    {
+      "id": "ee-power-dissipation", "group": "engineering", "field": "electrical", "pattern": "worked numbers",
+      "mode": "ask", "app": "Google Chrome", "title": "Ohm's law and power",
+      "page": "Power in a resistor can be written P = VI = I^2 R = V^2 / R. The energy appears as heat.",
+      "selection": "", "said": "if I put 12 volts across a 4 ohm resistor how much power does it waste as heat and why",
+      "parts": 2, "ask_ok": false, "visual": "any",
+      "must": ["Current I = V/R = 3 A", "Power P = V^2/R = 36 W (equivalently 12 V x 3 A)", "Why heat: electrons lose energy in collisions with the material's atoms", "A visual tying voltage, current, resistance and power together"]
+    },
+    {
+      "id": "sig-am-time-freq", "group": "engineering", "field": "signals and communications", "pattern": "change of representation",
+      "mode": "ask", "app": "Google Chrome", "title": "Analog modulation: AM",
+      "page": "In amplitude modulation, the amplitude of a high-frequency carrier is varied in proportion to the message signal. The spectrum of an AM signal contains the carrier and two sidebands.",
+      "selection": "", "said": "how does modulation and demodulation work in time domain and frequency domain",
+      "parts": 2, "ask_ok": false, "visual": "plot",
+      "must": ["Time domain: message, carrier, and an AM wave whose envelope follows the message, (1 + m x(t)) cos(2 pi fc t)", "Frequency domain: a carrier spike at fc with sidebands at fc +/- fm, each of height mA/2", "Demodulation: envelope detection (rectify and low-pass) or synchronous detection, shown in at least one domain", "Titled axes with units (time, frequency, amplitude) and an explicit link between the two views"]
+    },
+    {
+      "id": "sig-fourier-square", "group": "engineering", "field": "signals and communications", "pattern": "change of representation",
+      "mode": "quick", "app": "Google Chrome", "title": "Fourier series",
+      "page": "A square wave can be built by adding odd harmonics of a sine wave with amplitudes falling as 1/n. Adding more terms makes the corners sharper, though an overshoot near the jumps (the Gibbs phenomenon) remains.",
+      "selection": "A square wave can be built by adding odd harmonics", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Only odd harmonics (1, 3, 5, ...) with amplitudes 4/(n pi)", "Partial sums approach the square wave as terms are added, built up step by step", "The Gibbs overshoot of about 9% of the jump stays near the discontinuities", "A time plot of partial sums and/or a harmonic amplitude chart with labeled axes"]
+    },
+    {
+      "id": "sig-aliasing", "group": "engineering", "field": "signals and communications", "pattern": "parameter effect",
+      "mode": "ask", "app": "Google Chrome", "title": "The sampling theorem",
+      "page": "The Nyquist-Shannon sampling theorem states that a band-limited signal can be reconstructed exactly if it is sampled at more than twice its highest frequency.",
+      "selection": "", "said": "why does sampling below twice the frequency make the signal look like a different frequency",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Samples of a fast sine taken too slowly fit a slower sine equally well (an alias)", "Alias frequency = |f - k fs| (e.g. 9 kHz sampled at 10 kHz looks like 1 kHz)", "Above twice the frequency the samples identify the original uniquely", "A plot of the true wave, the samples and the alias on a shared, labeled time axis"]
+    },
+    {
+      "id": "sig-am-vs-fm", "group": "engineering", "field": "signals and communications", "pattern": "comparison",
+      "mode": "ask", "app": "Google Chrome", "title": "AM vs FM radio",
+      "page": "AM radio varies the strength of the carrier; FM varies its frequency. FM broadcast stations use 200 kHz channels while AM stations use about 10 kHz.",
+      "selection": "", "said": "what's the difference between AM and FM and why does FM sound better",
+      "parts": 2, "ask_ok": false, "visual": "plot",
+      "must": ["AM changes amplitude; FM changes instantaneous frequency at constant amplitude, shown for the same message side by side", "Noise mostly disturbs amplitude, which an FM receiver ignores (limiter), so FM is cleaner", "FM costs more bandwidth (Carson's rule: about 2(delta f + fm))", "Linked waveform plots with labeled axes"]
+    },
+    {
+      "id": "sig-lowpass-bode", "group": "engineering", "field": "signals and communications", "pattern": "quantity vs frequency",
+      "mode": "quick", "app": "Google Chrome", "title": "First-order RC low-pass filter",
+      "page": "The cutoff (corner) frequency fc = 1/(2 pi R C) marks where the output falls to 70.7% (-3 dB) of the input. Above it the response rolls off at -20 dB per decade.",
+      "selection": "cutoff (corner) frequency", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["fc = 1/(2 pi R C) with a numeric example", "Gain vs frequency on log axes: flat, -3 dB at fc, then -20 dB per decade", "Why: the capacitor's impedance 1/(2 pi f C) falls with frequency and shunts high frequencies", "Axes titled with units (Hz, dB)"]
+    },
+    {
+      "id": "ctl-pid", "group": "engineering", "field": "control systems", "pattern": "parameter effect",
+      "mode": "ask", "app": "Google Chrome", "title": "PID control",
+      "page": "A PID controller computes a control signal from the error between the setpoint and the measurement using proportional, integral and derivative terms.",
+      "selection": "", "said": "what do the P I and D in a PID controller each do",
+      "parts": 3, "ask_ok": false, "visual": "plot",
+      "must": ["P reacts to the present error: larger Kp is faster but can overshoot and leaves a steady-state error", "I accumulates past error and removes the steady-state error (can add overshoot or windup)", "D reacts to the rate of change and damps overshoot (sensitive to noise)", "Step responses comparing P, PI and PID on labeled axes, and the feedback loop"]
+    },
+    {
+      "id": "ctl-damping", "group": "engineering", "field": "control systems", "pattern": "parameter effect",
+      "mode": "quick", "app": "Google Chrome", "title": "Second-order systems",
+      "page": "The damping ratio determines the shape of the step response: underdamped systems overshoot and oscillate, critically damped systems rise fastest without overshoot, and overdamped systems rise slowly.",
+      "selection": "The damping ratio determines the shape of the step response", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Step responses for damping ratio below 1, equal to 1 and above 1 on one labeled plot", "Overshoot grows as damping falls (e.g. 0.2 gives about 53%)", "A physical example such as a mass-spring-damper or car suspension", "The trade-off between speed and overshoot"]
+    },
+    {
+      "id": "ctl-thermostat-loop", "group": "engineering", "field": "control systems", "pattern": "process",
+      "mode": "ask", "app": "Google Chrome", "title": "Closed-loop control basics",
+      "page": "In closed-loop control, a sensor measures the output and the controller compares it with the setpoint to decide the next action.",
+      "selection": "", "said": "how does a feedback loop keep my room at the set temperature",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["The loop: setpoint, comparison (error), controller, heater, room, sensor, back to comparison", "The error's sign decides heating; a deadband stops rapid switching", "A disturbance such as an open window is corrected by the loop", "A temperature-vs-time plot around the setpoint or a labeled block diagram"]
+    },
+    {
+      "id": "me-four-stroke", "group": "engineering", "field": "mechanical", "pattern": "process",
+      "mode": "quick", "app": "Google Chrome", "title": "Internal combustion engines",
+      "page": "Most car engines use the four-stroke cycle: intake, compression, power and exhaust. Each cylinder completes the cycle in two crankshaft revolutions.",
+      "selection": "the four-stroke cycle", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "scene",
+      "must": ["The four strokes in order, with valve states and piston direction", "The spark ignites the compressed mixture and the expanding gas pushes the piston; only the power stroke does work", "Two crank revolutions per cycle; the crank turns linear motion into rotation", "A sequential cutaway labeled per stroke"]
+    },
+    {
+      "id": "me-gears", "group": "engineering", "field": "mechanical", "pattern": "worked numbers",
+      "mode": "ask", "app": "Google Chrome", "title": "Gear trains",
+      "page": "The gear ratio is the number of teeth on the driven gear divided by the number of teeth on the driving gear.",
+      "selection": "", "said": "why does a small gear driving a big gear give more torque but less speed",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Gear ratio = driven teeth / driver teeth (e.g. 10 driving 40 is 4:1)", "Speed divides by the ratio and torque multiplies by it (minus losses)", "Power is roughly conserved: torque x speed stays about the same", "A labeled drawing of meshing gears with teeth counts, speeds and torques"]
+    },
+    {
+      "id": "me-beam-bending", "group": "engineering", "field": "mechanical", "pattern": "spatial structure",
+      "mode": "quick", "app": "Google Chrome", "title": "Bending of beams",
+      "page": "When a beam bends, the top fibres are compressed and the bottom fibres are stretched. The bending stress varies linearly with distance from the neutral axis: sigma = M y / I.",
+      "selection": "The bending stress varies linearly with distance from the neutral axis", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["The neutral axis carries zero stress; one side is in compression, the other in tension", "Stress grows linearly with distance from the neutral axis, sigma = M y / I", "Why I-beams: material far from the neutral axis does most of the work", "A cross-section with its stress profile, labeled with units (MPa)"]
+    },
+    {
+      "id": "me-stress-strain", "group": "engineering", "field": "mechanical", "pattern": "quantity",
+      "mode": "ask", "app": "Google Chrome", "title": "Mechanical properties of materials",
+      "page": "A tensile test stretches a specimen until it breaks while recording load and extension. Engineering stress is the load divided by the original cross-sectional area.",
+      "selection": "", "said": "explain the stress strain curve for steel",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["A linear elastic region whose slope is Young's modulus (about 200 GPa for steel), Hooke's law", "The yield point, then plastic (permanent) deformation", "Strain hardening up to the ultimate tensile strength, then necking and fracture", "A plot with titled axes (strain, stress in MPa) and the key points marked"]
+    },
+    {
+      "id": "me-carnot", "group": "engineering", "field": "thermodynamics", "pattern": "quantity",
+      "mode": "ask", "app": "Google Chrome", "title": "The second law of thermodynamics",
+      "page": "No heat engine operating between two reservoirs can be more efficient than a Carnot engine, whose efficiency is 1 - Tc/Th with temperatures in kelvin.",
+      "selection": "", "said": "why can't a heat engine be 100 percent efficient",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["The engine takes heat Qh from a hot reservoir, does work W and rejects Qc to a cold reservoir (energy-flow picture)", "Some heat must be rejected (second law, entropy), so W is less than Qh", "Carnot limit 1 - Tc/Th with a worked example (e.g. 600 K and 300 K gives 50%)", "Temperatures must be in kelvin; real engines fall below the limit"]
+    },
+    {
+      "id": "cv-truss", "group": "engineering", "field": "civil and structural", "pattern": "mechanism",
+      "mode": "quick", "app": "Google Chrome", "title": "Trusses",
+      "page": "A truss is made of straight members connected at pin joints to form triangles. Loads applied at the joints produce tension or compression in each member.",
+      "selection": "Loads applied at the joints produce tension or compression in each member", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Triangles are rigid; with loads at the joints, members carry only tension or compression", "Which members are in tension and which in compression for a simple loaded truss", "The method of joints (sum of forces = 0 at a joint) with a numeric example", "A labeled truss drawing with force arrows and tension/compression marked"]
+    },
+    {
+      "id": "cv-reinforced-concrete", "group": "engineering", "field": "civil and structural", "pattern": "mechanism",
+      "mode": "ask", "app": "Google Chrome", "title": "Reinforced concrete",
+      "page": "Concrete is strong in compression but weak in tension; its tensile strength is only about a tenth of its compressive strength.",
+      "selection": "", "said": "why do they put steel bars inside concrete",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Bending puts the bottom of a beam in tension and the top in compression", "Concrete cracks in tension, so steel bars carry the tension", "Steel and concrete expand similarly with temperature and bond well", "A beam drawing with the compression and tension zones and where the bars go"]
+    },
+    {
+      "id": "cv-expansion-joints", "group": "engineering", "field": "civil and structural", "pattern": "worked numbers",
+      "mode": "ask", "app": "Google Chrome", "title": "Bridge design notes",
+      "page": "Steel and concrete expand when heated. A 100 m steel span can change length by several centimetres between winter and summer.",
+      "selection": "", "said": "why do bridges have those gaps called expansion joints",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Thermal expansion: change in length = alpha x L x change in temperature, with numbers (steel about 12e-6 per degree C: about 4.8 cm for 100 m and 40 degrees)", "Restrained expansion would cause large stresses: buckling or cracking", "The joint lets the deck slide while keeping a continuous road surface", "A labeled drawing of the joint in summer and in winter"]
+    },
+    {
+      "id": "fl-venturi", "group": "engineering", "field": "fluids", "pattern": "mechanism",
+      "mode": "quick", "app": "Google Chrome", "title": "Bernoulli's principle",
+      "page": "When a fluid flows through a constriction, its speed increases and its pressure drops. This follows from conservation of mass and Bernoulli's equation.",
+      "selection": "its speed increases and its pressure drops", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Continuity: A1 v1 = A2 v2, so the fluid speeds up in the narrow throat", "Bernoulli: higher speed means lower static pressure", "Pressure along the pipe (plot or manometer heights) with labels", "An application such as a venturi meter or carburetor"]
+    },
+    {
+      "id": "fl-heat-exchanger", "group": "engineering", "field": "thermodynamics", "pattern": "comparison",
+      "mode": "ask", "app": "Google Chrome", "title": "Heat exchangers",
+      "page": "In a parallel-flow heat exchanger both fluids enter at the same end; in a counterflow exchanger they enter at opposite ends.",
+      "selection": "", "said": "why is a counterflow heat exchanger better than parallel flow",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Temperature profiles along the length for both arrangements on labeled axes", "Counterflow keeps a more even temperature difference along the length", "In counterflow the cold outlet can end hotter than the hot outlet; in parallel flow it cannot", "Higher effectiveness, or less area for the same duty (larger log-mean temperature difference)"]
+    },
+    {
+      "id": "fl-refrigeration", "group": "engineering", "field": "thermodynamics", "pattern": "process",
+      "mode": "ask", "app": "Google Chrome", "title": "Vapour-compression refrigeration",
+      "page": "A refrigerator uses a refrigerant circulating through an evaporator, a compressor, a condenser and an expansion valve.",
+      "selection": "", "said": "how does a fridge move heat from inside to outside",
+      "parts": 1, "ask_ok": false, "visual": "scene",
+      "must": ["The cycle in order: evaporator absorbs heat as the refrigerant boils, compressor raises pressure and temperature, condenser rejects heat, expansion valve drops the pressure", "Low pressure lets it boil cold inside; high pressure lets it condense hot outside", "The compressor's work is what lets heat flow from cold to hot", "A labeled loop drawing with the hot and cold sides and the refrigerant's phase"]
+    },
+    {
+      "id": "fl-reynolds", "group": "engineering", "field": "fluids", "pattern": "comparison",
+      "mode": "quick", "app": "Google Chrome", "title": "Laminar and turbulent flow",
+      "page": "The Reynolds number Re = rho v D / mu compares inertial to viscous forces. Pipe flow is usually laminar below about 2300 and turbulent above about 4000.",
+      "selection": "The Reynolds number", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Re = rho v D / mu as a ratio of inertial to viscous effects, with a numeric example", "Laminar: smooth layers and a parabolic velocity profile; turbulent: chaotic mixing and a flatter profile", "Transition between about 2300 and 4000 in pipes", "Velocity-profile drawings for both regimes with labels"]
+    },
+    {
+      "id": "ce-pipeline-hazard", "group": "engineering", "field": "computer engineering", "pattern": "process",
+      "mode": "quick", "app": "Google Chrome", "title": "CPU pipelining",
+      "page": "In a five-stage pipeline (IF, ID, EX, MEM, WB) instructions overlap. A data hazard occurs when an instruction needs a result that a previous instruction has not yet written back.",
+      "selection": "A data hazard occurs", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["A pipeline chart: stages against clock cycles for consecutive instructions", "An example: an ADD followed by a SUB that uses the ADD's result too early", "Fixes: forwarding (bypassing) and stalls (bubbles), shown on the chart", "Pipelining raises throughput, not the latency of one instruction"]
+    },
+    {
+      "id": "ce-cache-hierarchy", "group": "engineering", "field": "computer engineering", "pattern": "spatial structure",
+      "mode": "ask", "app": "Google Chrome", "title": "The memory hierarchy",
+      "page": "Typical access latencies: L1 cache about 1 ns, L2 about 4 ns, L3 about 15 ns, main memory (DRAM) about 80 ns.",
+      "selection": "", "said": "why do CPUs have L1 L2 L3 caches instead of one big fast memory",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Speed, size and cost trade off: small memories are faster", "Locality (temporal and spatial) lets small caches serve most accesses", "Latency per level and an average access time with hit rates (worked example)", "A labeled hierarchy drawing with sizes and latencies"]
+    },
+    {
+      "id": "ce-tcp-congestion", "group": "engineering", "field": "computer engineering", "pattern": "quantity over time",
+      "mode": "ask", "app": "Google Chrome", "title": "TCP congestion control",
+      "page": "TCP adjusts its congestion window using slow start, congestion avoidance (additive increase) and multiplicative decrease when packets are lost.",
+      "selection": "", "said": "how does TCP decide how fast to send",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Slow start doubles the window each round trip until a threshold", "Additive increase (about one segment per round trip), then halving on loss: a sawtooth", "ACKs and losses are the feedback; the window limits data in flight", "A plot of window size against time (round trips) with labeled axes and events marked"]
+    },
+    {
+      "id": "ce-dns", "group": "engineering", "field": "computer engineering", "pattern": "process",
+      "mode": "ask", "app": "Google Chrome", "title": "How DNS works",
+      "page": "The Domain Name System translates names like example.com into IP addresses using a hierarchy of servers.",
+      "selection": "", "said": "what happens when I type a website name, how does DNS find the IP",
+      "parts": 1, "ask_ok": false, "visual": "scene",
+      "must": ["The resolver checks its cache, then asks a root server, a TLD (.com) server and the authoritative server", "The answer (the IP) comes back and is cached for its TTL", "The browser then connects to that IP", "A labeled step-by-step drawing of the query path"]
+    },
+    {
+      "id": "mt-pn-junction", "group": "engineering", "field": "materials and devices", "pattern": "mechanism",
+      "mode": "quick", "app": "Google Chrome", "title": "The p-n junction",
+      "page": "When p-type and n-type silicon are joined, electrons diffuse into the p side and holes into the n side, leaving a region of fixed ions with no free carriers.",
+      "selection": "leaving a region of fixed ions with no free carriers", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Carriers diffuse across the junction and leave charged ions behind: the depletion region", "A built-in electric field (about 0.7 V barrier in silicon) stops further diffusion", "Forward bias shrinks the barrier so current flows; reverse bias widens it", "A labeled drawing of the junction with charges and field, or the diode's I-V curve"]
+    },
+    {
+      "id": "ch-distillation", "group": "engineering", "field": "chemical", "pattern": "process",
+      "mode": "ask", "app": "Google Chrome", "title": "Fractional distillation",
+      "page": "Distillation separates components by differences in volatility. In a column, vapour rises through trays and contacts liquid flowing down.",
+      "selection": "", "said": "how does a distillation column separate the liquids",
+      "parts": 1, "ask_ok": false, "visual": "scene",
+      "must": ["Reboiler boils the mixture, vapour rises, the condenser at the top returns reflux", "Each tray is an equilibrium stage: the vapour gets richer in the more volatile component going up", "Temperature falls up the column; light product at the top, heavy at the bottom", "A labeled column drawing with trays, flows and compositions"]
+    },
+    {
+      "id": "md-heart-conduction", "group": "medicine", "field": "cardiology", "pattern": "process",
+      "mode": "ask", "app": "Google Chrome", "title": "The cardiac conduction system",
+      "page": "The heartbeat starts in the sinoatrial node and spreads through the atria to the atrioventricular node, then down the bundle of His and the Purkinje fibres.",
+      "selection": "", "said": "how does the heart's electrical system make it beat and how does that show on an ECG",
+      "parts": 2, "ask_ok": false, "visual": "any",
+      "must": ["The path: SA node, atria, AV node (delay), bundle of His, Purkinje fibres, ventricles", "Why the AV delay matters: the atria finish filling the ventricles", "ECG waves mapped to events: P = atrial depolarization, QRS = ventricular depolarization, T = repolarization", "A labeled heart drawing linked to a labeled ECG trace with a time axis"]
+    },
+    {
+      "id": "md-insulin-glucose", "group": "medicine", "field": "physiology", "pattern": "feedback",
+      "mode": "ask", "app": "Google Chrome", "title": "Glucose homeostasis",
+      "page": "After eating, blood glucose rises and the pancreas releases insulin; between meals glucagon raises blood glucose.",
+      "selection": "", "said": "how does insulin keep blood sugar normal after a meal",
+      "parts": 1, "ask_ok": false, "visual": "any",
+      "must": ["Negative feedback: glucose rises, beta cells release insulin, cells take up glucose and the liver stores glycogen, glucose falls", "Glucagon as the opposite signal when glucose falls", "Glucose against time after a meal (labeled axes, mg/dL or mmol/L)", "A short link to diabetes (no insulin, or resistance to it)"]
+    },
+    {
+      "id": "md-vaccine", "group": "medicine", "field": "immunology", "pattern": "process",
+      "mode": "ask", "app": "Google Chrome", "title": "How vaccines work",
+      "page": "Vaccines expose the immune system to a harmless form of an antigen so that it can respond faster to the real pathogen later.",
+      "selection": "", "said": "how does a vaccine train the immune system",
+      "parts": 1, "ask_ok": false, "visual": "any",
+      "must": ["Dendritic cells present the antigen and activate helper T cells", "B cells make antibodies; memory B and T cells remain", "A second exposure gives a faster, larger response (primary vs secondary response)", "A labeled drawing of the cells and/or antibody level against time"]
+    },
+    {
+      "id": "md-action-potential", "group": "medicine", "field": "neuroscience", "pattern": "quantity over time",
+      "mode": "quick", "app": "Google Chrome", "title": "Neurons and action potentials",
+      "page": "Neurons fire action potentials: a rapid rise in membrane potential from about -70 mV to +30 mV followed by repolarization, driven by voltage-gated sodium and potassium channels.",
+      "selection": "action potentials", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Resting potential about -70 mV; threshold about -55 mV", "Sodium channels open (depolarization to about +30 mV), then potassium channels (repolarization and hyperpolarization)", "Refractory period and all-or-none firing", "A plot of membrane potential (mV) against time (ms) with the phases labeled"]
+    },
+    {
+      "id": "md-nephron", "group": "medicine", "field": "physiology", "pattern": "process",
+      "mode": "ask", "app": "Google Chrome", "title": "The nephron",
+      "page": "Each kidney contains about a million nephrons, each made of a glomerulus and a long tubule.",
+      "selection": "", "said": "how does the kidney filter blood",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["The glomerulus filters plasma under pressure into Bowman's capsule; cells and proteins stay in the blood", "The tubule reabsorbs most water, glucose and salts and secretes some wastes", "The loop of Henle concentrates urine; the collecting duct adjusts water (ADH)", "A labeled nephron drawing with the flows"]
+    },
+    {
+      "id": "md-antibiotic-resistance", "group": "medicine", "field": "microbiology", "pattern": "process",
+      "mode": "ask", "app": "Google Chrome", "title": "Antimicrobial resistance",
+      "page": "Antibiotic resistance arises when bacteria survive exposure to a drug and pass on the traits that let them survive.",
+      "selection": "", "said": "how do bacteria become resistant to antibiotics",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Random mutations or acquired genes (plasmids, horizontal transfer) make some bacteria resistant", "The antibiotic kills susceptible bacteria; resistant survivors multiply (selection)", "Mechanisms: drug-destroying enzymes (beta-lactamase), efflux pumps, altered targets", "A before/after population drawing, and why misuse speeds this up"]
+    },
+    {
+      "id": "md-blood-pressure", "group": "medicine", "field": "cardiology", "pattern": "quantity",
+      "mode": "ask", "app": "Google Chrome", "title": "Blood pressure basics",
+      "page": "Blood pressure is written as two numbers, such as 120/80 mmHg.",
+      "selection": "", "said": "what do systolic and diastolic mean and why does high blood pressure matter",
+      "parts": 2, "ask_ok": false, "visual": "plot",
+      "must": ["Systolic = peak pressure while the ventricles contract; diastolic = lowest pressure while they relax", "Arterial pressure against time over a few beats (mmHg) with both values marked", "High pressure strains vessels and the heart (stroke, heart attack, kidney damage, heart failure)", "Thresholds stated carefully (e.g. 130/80 or higher is hypertension in current US guidelines)"]
+    },
+    {
+      "id": "md-oxygen-hemoglobin", "group": "medicine", "field": "physiology", "pattern": "quantity",
+      "mode": "quick", "app": "Google Chrome", "title": "Oxygen transport",
+      "page": "The oxygen-hemoglobin dissociation curve is sigmoidal. It shifts right with higher CO2, lower pH and higher temperature (the Bohr effect).",
+      "selection": "The oxygen-hemoglobin dissociation curve is sigmoidal", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["An S-shaped curve of saturation (%) against PO2 (mmHg) with titled axes", "Cooperative binding explains the S shape", "Loading in the lungs (about 100 mmHg, about 98%) vs unloading in tissues (about 40 mmHg, about 75%)", "A right shift (Bohr effect) releases more oxygen to active tissue"]
+    },
+    {
+      "id": "ph-projectile", "group": "physics", "field": "mechanics", "pattern": "quantity",
+      "mode": "ask", "app": "Google Chrome", "title": "Projectile motion",
+      "page": "Ignoring air resistance, a projectile's horizontal velocity stays constant while gravity changes its vertical velocity.",
+      "selection": "", "said": "why does a ball thrown at 45 degrees go the farthest",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Velocity split into horizontal v cos(theta) and vertical v sin(theta) components", "Range R = v^2 sin(2 theta) / g, largest at 45 degrees", "Trajectories for several angles on one labeled plot (metres)", "Complementary angles give equal range; air resistance lowers the best angle"]
+    },
+    {
+      "id": "ph-induction", "group": "physics", "field": "electromagnetism", "pattern": "mechanism",
+      "mode": "quick", "app": "Google Chrome", "title": "Electromagnetic induction",
+      "page": "A changing magnetic flux through a coil induces an electromotive force: emf = -N dPhi/dt. The minus sign expresses Lenz's law.",
+      "selection": "A changing magnetic flux through a coil induces an electromotive force", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "any",
+      "must": ["A moving magnet or changing current changes the flux through the coil", "The induced EMF grows with the rate of change of flux and the number of turns", "Lenz's law: the induced current opposes the change", "A labeled drawing of magnet, coil, flux and current direction, with a generator as an application"]
+    },
+    {
+      "id": "ph-standing-waves", "group": "physics", "field": "waves", "pattern": "change of representation",
+      "mode": "ask", "app": "Google Chrome", "title": "Standing waves",
+      "page": "A standing wave forms when two waves of the same frequency travel in opposite directions and interfere.",
+      "selection": "", "said": "how do standing waves form on a guitar string",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Two waves travelling in opposite directions add up to fixed nodes and antinodes", "Fixed ends force nodes, so only wavelengths 2L/n fit", "Harmonics f_n = n v / (2L), with the first few modes drawn", "Labeled plots of displacement along the string"]
+    },
+    {
+      "id": "ph-photoelectric", "group": "physics", "field": "quantum", "pattern": "comparison",
+      "mode": "ask", "app": "Google Chrome", "title": "The photoelectric effect",
+      "page": "Light shining on a metal can eject electrons, but only if its frequency is above a threshold that depends on the metal.",
+      "selection": "", "said": "why does bright red light not knock out electrons but dim UV light does",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Light comes in photons of energy E = h f; one photon ejects one electron", "An electron escapes only if h f exceeds the work function; brightness changes the number of photons, not their energy", "Maximum kinetic energy = h f - work function: a plot against frequency with the threshold", "A numeric example (sodium about 2.3 eV: red about 1.9 eV fails, UV about 4 eV succeeds)"]
+    },
+    {
+      "id": "ph-time-dilation", "group": "physics", "field": "relativity", "pattern": "parameter effect",
+      "mode": "ask", "app": "Google Chrome", "title": "Special relativity",
+      "page": "In special relativity the speed of light is the same for all observers, which leads to time dilation: moving clocks run slow by the factor gamma = 1/sqrt(1 - v^2/c^2).",
+      "selection": "", "said": "why does time slow down when you move fast",
+      "parts": 1, "ask_ok": false, "visual": "any",
+      "must": ["Light-clock thought experiment: the moving clock's light path is longer while light's speed is fixed, so it ticks slower", "Gamma = 1/sqrt(1 - v^2/c^2), plotted against v/c with labels", "Numbers: at about 0.87c gamma is about 2; at everyday speeds it is about 1", "Real evidence: muons reaching the ground, GPS clock corrections"]
+    },
+    {
+      "id": "ph-doppler", "group": "physics", "field": "waves", "pattern": "mechanism",
+      "mode": "quick", "app": "Google Chrome", "title": "The Doppler effect",
+      "page": "The Doppler effect is the change in observed frequency when a source moves relative to an observer: wavefronts bunch up ahead of the source and spread out behind it.",
+      "selection": "The Doppler effect", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Wavefronts are compressed ahead (higher pitch) and stretched behind (lower pitch)", "f' = f v / (v - vs) for an approaching source, with a numeric example such as a siren", "A labeled drawing of wavefronts from a moving source", "Applications: radar speed guns, ultrasound, redshift"]
+    },
+    {
+      "id": "ma-derivative", "group": "math", "field": "calculus", "pattern": "change of representation",
+      "mode": "ask", "app": "Google Chrome", "title": "Introduction to derivatives",
+      "page": "The derivative f'(x) is defined as the limit of [f(x + h) - f(x)] / h as h approaches 0.",
+      "selection": "", "said": "what does a derivative actually mean",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["The slope of the tangent line at a point: an instantaneous rate of change", "Secant lines approaching the tangent as h shrinks, shown step by step", "Worked example: f(x) = x^2 gives f'(x) = 2x, slope 4 at x = 2", "A plot with labeled axes showing the curve, a secant and the tangent"]
+    },
+    {
+      "id": "ma-eigen", "group": "math", "field": "linear algebra", "pattern": "change of representation",
+      "mode": "ask", "app": "Google Chrome", "title": "Eigenvalues and eigenvectors",
+      "page": "An eigenvector of a matrix A is a nonzero vector v such that A v = lambda v for some scalar lambda.",
+      "selection": "", "said": "what are eigenvectors in simple terms",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["A matrix transforms vectors, and most of them change direction", "Eigenvectors keep their direction and are only stretched by lambda", "A concrete 2x2 example with numbers (e.g. [[2,1],[1,2]]: (1,1) with lambda 3 and (1,-1) with lambda 1)", "A before/after drawing of vectors on labeled axes"]
+    },
+    {
+      "id": "ma-fourier-transform", "group": "math", "field": "analysis", "pattern": "change of representation",
+      "mode": "ask", "app": "Google Chrome", "title": "Fourier transform intuition",
+      "page": "The Fourier transform expresses a signal as a sum of sinusoids of different frequencies.",
+      "selection": "", "said": "what does the fourier transform actually do",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["Any signal is a sum of sinusoids; the transform says how much of each frequency is present", "Example: a sum of 5 Hz and 20 Hz sines gives two spikes in the spectrum", "Linked time-domain and frequency-domain plots with titled axes and units", "An intuition for how it finds each frequency (matching against test sinusoids)"]
+    },
+    {
+      "id": "ma-bayes", "group": "math", "field": "probability", "pattern": "worked numbers",
+      "mode": "ask", "app": "Google Chrome", "title": "Bayes' theorem",
+      "page": "Bayes' theorem relates a conditional probability to its reverse: P(A|B) = P(B|A) P(A) / P(B).",
+      "selection": "", "said": "if a test is 99 percent accurate and I test positive why might I still probably not have the disease",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["The base rate matters (e.g. 1% of people have the disease)", "Counts: of 10,000 people, 100 are sick (99 test positive) and 9,900 are healthy (99 false positives), so about 50%", "Bayes' formula gives the same answer as the counts", "A picture of the population split (tree or icon grid) with the numbers labeled"]
+    },
+    {
+      "id": "ma-integral-area", "group": "math", "field": "calculus", "pattern": "change of representation",
+      "mode": "quick", "app": "Google Chrome", "title": "Definite integrals",
+      "page": "The definite integral of f from a to b can be approximated by summing the areas of thin rectangles under the curve (a Riemann sum).",
+      "selection": "summing the areas of thin rectangles under the curve", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["The integral as accumulated area under the curve", "Riemann sums with more, thinner rectangles converging, shown step by step", "Worked example: the integral of x^2 from 0 to 2 is 8/3 (about 2.67)", "A plot with labeled axes showing the curve and the rectangles"]
+    },
+    {
+      "id": "chm-le-chatelier", "group": "chemistry", "field": "equilibrium", "pattern": "parameter effect",
+      "mode": "ask", "app": "Google Chrome", "title": "Le Chatelier's principle",
+      "page": "N2 + 3 H2 <=> 2 NH3, with an enthalpy change of -92 kJ/mol (the Haber process).",
+      "selection": "", "said": "what happens to an equilibrium if I add more reactant or heat it",
+      "parts": 2, "ask_ok": false, "visual": "plot",
+      "must": ["Adding reactant shifts the equilibrium toward products to use it up", "Heating an exothermic reaction shifts it toward reactants (K falls)", "Concentrations against time showing the disturbance and the new equilibrium", "The industrial trade-off: lower temperature gives more ammonia but a slower rate (catalyst, about 450 degrees C)"]
+    },
+    {
+      "id": "chm-titration", "group": "chemistry", "field": "acids and bases", "pattern": "quantity",
+      "mode": "quick", "app": "Google Chrome", "title": "Acid-base titrations",
+      "page": "When a strong base is added to a strong acid, the pH rises slowly at first, then jumps sharply near the equivalence point at pH 7.",
+      "selection": "jumps sharply near the equivalence point", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": ["pH against volume of base added, with titled axes (mL, pH)", "A slow rise, then a steep jump at equivalence (moles of acid = moles of base)", "An indicator must change color within the steep region", "The weak-acid case differs: equivalence above pH 7, and pH = pKa at half-equivalence"]
+    },
+    {
+      "id": "chm-galvanic", "group": "chemistry", "field": "electrochemistry", "pattern": "mechanism",
+      "mode": "ask", "app": "Google Chrome", "title": "Galvanic cells",
+      "page": "In a Daniell cell, zinc is oxidized at the anode and copper ions are reduced at the cathode; a salt bridge completes the circuit.",
+      "selection": "", "said": "how does a battery make electricity",
+      "parts": 1, "ask_ok": false, "visual": "scene",
+      "must": ["Oxidation at the anode (Zn to Zn2+ + 2e-) and reduction at the cathode (Cu2+ + 2e- to Cu)", "Electrons flow through the external wire; ions move through the salt bridge", "The cell voltage comes from the electrode potentials (about 1.10 V)", "A labeled cell drawing with electron and ion directions"]
+    },
+    {
+      "id": "cs-gradient-descent", "group": "computing", "field": "machine learning", "pattern": "parameter effect",
+      "mode": "ask", "app": "Google Chrome", "title": "Optimization",
+      "page": "Gradient descent updates the parameters in the direction opposite to the gradient: theta <- theta - eta * grad L.",
+      "selection": "", "said": "how does gradient descent find the minimum and what does learning rate do",
+      "parts": 2, "ask_ok": false, "visual": "plot",
+      "must": ["Step downhill along the negative gradient of the loss", "Worked steps on a simple function (e.g. L = theta^2 with eta = 0.1 shrinks theta by 20% each step)", "Too small a learning rate is slow; too large overshoots or diverges (shown)", "A plot of loss against the parameter with the steps marked and labeled axes"]
+    },
+    {
+      "id": "cs-attention", "group": "computing", "field": "machine learning", "pattern": "mechanism",
+      "mode": "ask", "app": "Google Chrome", "title": "Transformers",
+      "page": "Self-attention lets each token look at every other token and weigh them by relevance.",
+      "selection": "", "said": "how does attention work in transformers",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["Queries, keys and values: scores from query-key dot products, softmax into weights", "The output is the weighted sum of the values", "An example sentence showing which words a token attends to", "A labeled drawing of tokens and weighted connections"]
+    },
+    {
+      "id": "cs-hash-table", "group": "computing", "field": "data structures", "pattern": "spatial structure",
+      "mode": "quick", "app": "Google Chrome", "title": "Hash tables",
+      "page": "A hash table stores key-value pairs in an array of buckets; a hash function maps each key to a bucket index.",
+      "selection": "A hash table stores key-value pairs in an array of buckets", "said": "",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
+      "must": ["The hash function maps a key to an index, giving average O(1) lookup", "Collisions handled by chaining or open addressing", "Load factor and resizing", "A labeled drawing of keys going into buckets, including a collision"]
+    },
+    {
+      "id": "amb-ssrf-misheard", "group": "ambiguous", "field": "web security", "pattern": "clarify",
+      "mode": "ask", "app": "Google Chrome", "title": "Rendering on the server (SSR) - framework guide",
+      "page": "Rendering on the server (SSR). With server-side rendering, the HTML for a page is built on the server each time someone requests it, instead of in the browser. Use SSR when the data changes on every request or depends on who is asking.",
+      "selection": "", "said": "what is SSRF",
+      "parts": 1, "ask_ok": true, "visual": "none",
+      "must": ["Asks whether they meant SSR (on the page) or SSRF (request forgery) before teaching, or clearly answers SSRF while noting the page is about SSR"]
+    },
+    {
+      "id": "amb-pv", "group": "ambiguous", "field": "thermodynamics / energy", "pattern": "clarify",
+      "mode": "ask", "app": "Google Chrome", "title": "Thermodynamics notes",
+      "page": "The PV diagram plots pressure against volume; the area under a process curve is the work done by the gas. Sidebar: rooftop PV systems convert sunlight directly into electricity.",
+      "selection": "", "said": "explain PV",
+      "parts": 1, "ask_ok": true, "visual": "none",
+      "must": ["Asks whether they mean the pressure-volume diagram or photovoltaics, or covers the one it picks while saying which"]
+    },
+    {
+      "id": "amb-two-topics", "group": "ambiguous", "field": "mixed", "pattern": "clarify",
+      "mode": "ask", "app": "Google Chrome", "title": "Weekly tech digest",
+      "page": "1. Why lithium-ion batteries lose capacity: side reactions slowly consume lithium and thicken the electrode coating. 2. How noise-cancelling headphones work: microphones pick up outside sound and the speaker plays an inverted copy.",
+      "selection": "", "said": "how does this work",
+      "parts": 1, "ask_ok": true, "visual": "none",
+      "must": ["Asks which of the two topics they mean, or states which one it is explaining and why"]
+    }
+  ]
+}

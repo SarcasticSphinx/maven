@@ -1,4 +1,5 @@
-/* Cozy isometric scenes: warm cream floor, chunky ink outlines, mono labels. */
+/* Cozy isometric scenes: warm cream floor, chunky ink outlines. Names are set in
+   Fredoka; what travels on links, tags and small print in Recursive Mono Casual. */
 .iso {
   --iso-bg: #f4eee5;
   --iso-ink: #1f1d1b;
@@ -12,7 +13,8 @@
   border: 1px solid rgba(31, 29, 27, 0.1);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset;
   color: var(--iso-ink);
-  font-family: "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: var(--font-code, "Recursive Variable", ui-monospace, "SF Mono", Menlo, monospace);
+  font-variation-settings: var(--code-axes, "MONO" 1, "CASL" 1);
   font-variant-ligatures: none;
   font-feature-settings: "liga" 0, "calt" 0;
   user-select: none;
@@ -39,7 +41,7 @@
   text-align: center; white-space: nowrap; line-height: 1.12;
   color: var(--iso-ink);
 }
-.iso-face b { font-weight: 700; letter-spacing: -0.01em; }
+.iso-face b { font-family: var(--font-ui, "Fredoka Variable", sans-serif); font-weight: 600; letter-spacing: 0; }
 .iso-face .iso-sub { font-weight: 450; margin-top: 1px; opacity: 0.86; }
 .iso-face .iso-ic { display: block; line-height: 0; margin-bottom: 3px; }
 .iso-face .iso-ic svg { display: block; }
@@ -57,7 +59,18 @@
 .iso-pill svg { flex: none; display: block; }
 .iso-pill span { overflow: hidden; text-overflow: ellipsis; }
 .iso-pill.iso-tag { background: #fbe4a6; font-weight: 600; }
-.iso-pill.iso-link { background: var(--iso-paper); }
+/* Object names read as name tags (chunky outline, semibold); what travels on a
+   link reads as a flat chip edged in the link's flow colour, led by a dot like
+   its packets. The two never look alike, however busy the scene. */
+.iso-pill.iso-label { font-family: var(--font-ui, "Fredoka Variable", sans-serif); font-weight: 600; }
+.iso-pill.iso-link {
+  background: rgba(253, 250, 244, 0.95); color: #4d473f;
+  border: 1.5px solid var(--iso-edge, #b9ae9e); border-radius: 7px;
+  box-shadow: none;
+}
+.iso-pill.iso-link .iso-fd { flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.4px solid rgba(31, 29, 27, 0.75); box-sizing: border-box; display: block; }
+.iso-pill.iso-link .iso-fd.iso-sq { border-radius: 2px; }
+.iso-pill.iso-link.iso-bad { background: #fdebe7; border-color: #e05d5d; color: #9b2a1f; }
 .iso-pill.iso-good { background: #e2f1d9; }
 .iso-pill.iso-bad { background: #fadcd6; color: #9b2a1f; }
 .iso-pill.iso-dim { opacity: 0.3 !important; }
@@ -104,7 +117,11 @@
 .iso-legend i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid rgba(31, 29, 27, 0.75); box-sizing: border-box; display: inline-block; }
 .iso-legend i.iso-sq { border-radius: 2px; }
 
-.iso-tools { position: absolute; right: 10px; bottom: 9px; display: flex; gap: 6px; pointer-events: auto; }
+/* The zoom and turn keys show while you're over the scene (or zoomed in), so they
+   never sit on top of the picture while you just watch. */
+.iso-tools { position: absolute; right: 10px; bottom: 9px; display: flex; gap: 6px; pointer-events: none; opacity: 0; transform: translateY(3px); transition: opacity 0.18s ease, transform 0.18s ease; }
+.iso:hover .iso-tools, .iso.zoomed .iso-tools, .iso-tools:focus-within { pointer-events: auto; opacity: 1; transform: none; }
+@media (hover: none) { .iso-tools { pointer-events: auto; opacity: 1; transform: none; } }
 .iso-btn {
   width: 28px; height: 26px; display: grid; place-items: center; padding: 0;
   border: 1.8px solid var(--iso-ink); border-radius: 8px; background: var(--iso-paper); color: var(--iso-ink);
@@ -112,3 +129,18 @@
 }
 .iso-btn:hover { background: #fff; }
 .iso-btn:active { transform: translateY(1px); box-shadow: 0 0.6px 0 var(--iso-ink); }
+
+/* The picture sits on a stage; zoomed in, its edges fade instead of cutting things off. */
+.iso-stage { position: absolute; inset: 0; }
+.iso.zoomed .iso-stage {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 34px, #000 calc(100% - 34px), transparent 100%), linear-gradient(to bottom, transparent 0, #000 30px, #000 calc(100% - 30px), transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(to right, transparent 0, #000 34px, #000 calc(100% - 34px), transparent 100%), linear-gradient(to bottom, transparent 0, #000 30px, #000 calc(100% - 30px), transparent 100%);
+  mask-composite: intersect;
+}
+.iso.zoomed { cursor: grab; }
+/* Maven is answering about this part: a marching, softly pulsing ring around it. */
+.iso-busy { stroke: #e2875f; stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; stroke-dasharray: 7 6; animation: iso-march 0.8s linear infinite, iso-glow 1.2s ease-in-out infinite; }
+@keyframes iso-march { to { stroke-dashoffset: -26; } }
+@keyframes iso-glow { 50% { stroke-opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .iso-busy { animation: none; } }

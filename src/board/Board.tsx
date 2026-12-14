@@ -4,9 +4,6 @@ import {
   Mic,
   ChevronRight,
   FolderOpen,
-  GraduationCap,
-  Shapes,
-  Layers,
   MessageCircleQuestionMark,
   Pause,
   Play,
@@ -22,7 +19,9 @@ import { AnimatePresence, motion, useAnimate, type Transition } from "motion/rea
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, applyTheme, hotkeyLabel, on, type BoardItem, type Clarify, type Settings, type Step } from "../lib/api";
 import { Mark } from "../lib/Mark";
-import { Canvas, type CanvasHandle } from "./Canvas";
+import { Canvas, askName, askWhere, type AskAt, type CanvasHandle } from "./Canvas";
+import { Key } from "./Key";
+import { PartChat, partTitle, type PartAsk } from "./PartChat";
 import { loadCustom } from "./iso/custom";
 
 /** Your own scene objects from ~/Maven/objects: read at start and again before each lesson. */
@@ -103,6 +102,19 @@ export function Board() {
   const detailNow = useRef<{ id: string; title: string; made: boolean } | null>(null);
   const detailIds = useRef<string[]>([]);
   const detailN = useRef(0);
+  // A clicked part's chat bubble, and the question about it that waits for its answer
+  // (since: the lesson playing when it was asked; sheet: the extra board it came from).
+  const [part, setPartState] = useState<PartAsk | null>(null);
+  const partRef = useRef<PartAsk | null>(null);
+  const setPart = (p: PartAsk | null) => {
+    partRef.current = p;
+    setPartState(p);
+  };
+  const [partQ, setPartQ] = useState("");
+  const partWait = useRef<{ since: string | null; sheet?: string; timer: number } | null>(null);
+  // Maven was talking when the bubble opened: it waits, and carries on if you close it.
+  const partResume = useRef(false);
+  const boardEl = useRef<HTMLDivElement>(null);
   const [greeting, setGreeting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   // Maven asked what you meant before teaching: the question waits for your answer.
@@ -263,6 +275,7 @@ export function Board() {
         detailNow.current = p.mode === "question" && detailNext.current ? { ...detailNext.current, made: false } : null;
         detailNext.current = null;
         if (p.mode !== "question") {
+          latest.current.partDone(true);
           latest.current.resetSheets();
           canvas.current?.clear();
           setTranscriptAll([]);
@@ -278,12 +291,15 @@ export function Board() {
       }),
       on<{ id: string; index: number; step: Step }>("lesson:step", (p) => {
         if (p.id !== lessonId.current) return;
+        // The answer to a clicked part has started: the bubble and the pulse go.
+        if (partWait.current && partWait.current.since !== p.id) latest.current.partDone();
         setLoading(false);
         script.current.push(JSON.stringify(p.step));
         player.push(p.step);
       }),
       on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number; clarify?: Clarify | null }>("lesson:done", (p) => {
         if (p.id !== lessonId.current) return;
+        if (partWait.current && partWait.current.since !== p.id) latest.current.partDone();
         setLoading(false);
         if (p.clarify?.ask) {
           // Show the question with its options; the board opens for it.
@@ -330,8 +346,8 @@ export function Board() {
       // The hotkey was let go: a held voice question is sent (a quick tap keeps listening).
       on<{ held_ms: number }>("board:key_up", (p) => latest.current.keyUp(p?.held_ms ?? 0)),
       on("board:reveal", () => latest.current.reveal()),
-      // A click on an extra board asks about that part.
-      on<{ label: string; where: string }>("board:ask", (p) => latest.current.askAbout(p.label, p.where)),
+      // A question from the chat bubble on an extra board.
+      on<{ label: string; where: string; question?: string; sheet?: string }>("board:ask", (p) => latest.current.askFromSheet(p)),
       // A short message (didn't hear anything, voice is off…): the notch shows it.
       on<{ text: string }>("board:notice", (p) => {
         setNotice(p.text);
@@ -361,7 +377,9 @@ export function Board() {
       const typing = (e.target as HTMLElement)?.closest("input, textarea");
       if (e.key === "Escape") {
         e.preventDefault();
-        void latest.current.close();
+        // Esc closes a part's chat bubble first, then the board.
+        if (partRef.current) latest.current.closePart();
+        else void latest.current.close();
       } else if (!typing && e.key === " ") {
         e.preventDefault();
         player.togglePause();
@@ -518,14 +536,96 @@ export function Board() {
     detailNext.current = null;
   }
 
-  /** A click on a drawn item or a 3D part: explain just that, on its own new board. */
-  function askAbout(label: string, where: string) {
+  /** A question about a clicked part (none: "explain this"): answered on its own new board. */
+  function askAbout(label: string, where: string, question?: string) {
     const id = `detail-${++detailN.current}`;
     detailIds.current.push(id);
-    detailNext.current = { id, title: label.replace(/^this code: /, "Code: ") };
+    const title = partTitle(label);
+    detailNext.current = { id, title };
+    const q = question?.trim();
     askText(
-      `I clicked "${label}" in ${where}. Zoom in on just that: what exactly it is, what it does in this situation, and how it connects to the rest. Draw a fresh, detailed picture of only this part (its inside, its steps, or a concrete example). Don't redraw the whole scene.`,
+      q
+        ? `I clicked "${label}" in ${where} and asked: "${q}" Answer that, about this part in this situation. Draw a fresh picture of just what the answer needs (its inside, its steps, or a concrete example). Don't redraw the whole scene.`
+        : `I clicked "${label}" in ${where}. Zoom in on just that: what exactly it is, what it does in this situation, and how it connects to the rest. Draw a fresh, detailed picture of only this part (its inside, its steps, or a concrete example). Don't redraw the whole scene.`,
+      q ? `${title}: ${q}` : `Explain ${title}`,
     );
+  }
+
+  // ------------------------------------------------ the chat bubble on a clicked part
+
+  /** A part was clicked: open the bubble beside it. Maven waits while you ask. */
+  function openPart(it: BoardItem, at?: AskAt) {
+    const r = boardEl.current?.getBoundingClientRect();
+    const x = r && at ? at.x - r.left : (r?.width ?? 480) / 2;
+    const y = r && at ? at.y - r.top : (r?.height ?? 320) / 3;
+    dict.stop();
+    if (!partResume.current && player.speaking && !player.paused && !player.finishedPlaying) {
+      player.hold();
+      partResume.current = true;
+    }
+    setPartQ("");
+    setPart({ label: askName(it), where: askWhere(it), item: it.id, part: at?.part, x, y });
+  }
+
+  /** Ask the bubble's question (empty: explain the part). */
+  function askPart(question?: string) {
+    const p = partRef.current;
+    if (!p || p.thinking) return;
+    const q = (question ?? partQ).trim();
+    dict.stop();
+    partResume.current = false;
+    setPartQ("");
+    setPart({ ...p, thinking: true, asked: q || undefined });
+    waitForPart(p.item, p.part);
+    askAbout(p.label, p.where, q || undefined);
+  }
+
+  /** Until the answer starts, the part pulses (on whichever board it's on). */
+  function waitForPart(item?: string, partId?: string, sheet?: string) {
+    if (partWait.current) clearTimeout(partWait.current.timer);
+    canvas.current?.busy(null);
+    // No answer at all (no network, no key): stop saying one is coming.
+    const timer = window.setTimeout(() => latest.current.partDone(), 60_000);
+    partWait.current = { since: lessonId.current, sheet, timer };
+    if (!sheet) canvas.current?.busy(item ?? null, partId);
+  }
+
+  /** The answer started (or a new lesson did): the pulse stops and a waiting bubble closes. */
+  function partDone(all = false) {
+    const w = partWait.current;
+    partWait.current = null;
+    if (w) {
+      clearTimeout(w.timer);
+      canvas.current?.busy(null);
+      if (w.sheet) void emitTo(w.sheet, "sheet:part-done", { to: w.sheet }).catch(() => {});
+    }
+    if (all) partResume.current = false;
+    if (partRef.current && (all || partRef.current.thinking)) setPart(null);
+  }
+
+  /** Esc, the x, or a click elsewhere. A question already asked still gets its answer. */
+  function closePart() {
+    const p = partRef.current;
+    if (!p) return;
+    setPart(null);
+    if (p.thinking) return;
+    if (dict.listening) dict.stop();
+    setPartQ("");
+    // Carry on a moment later, unless that click opened a bubble on another part.
+    if (partResume.current)
+      window.setTimeout(() => {
+        if (partRef.current || !partResume.current) return;
+        partResume.current = false;
+        player.resume();
+      }, 220);
+  }
+
+  /** The bubble on an extra board asked: answer here, and tell that board when it starts. */
+  function askFromSheet(p: { label: string; where: string; question?: string; sheet?: string }) {
+    if (partRef.current && !partRef.current.thinking) setPart(null);
+    partResume.current = false;
+    waitForPart(undefined, undefined, p.sheet);
+    askAbout(p.label, p.where, p.question);
   }
 
   /** What every board holds, for follow-up questions. */
@@ -722,7 +822,8 @@ export function Board() {
     askText(question);
   }
 
-  function askText(text: string) {
+  /** Ask Maven (shown: how the question reads in the transcript, if not as sent). */
+  function askText(text: string, shown?: string) {
     const q = text.trim();
     if (!q) return;
     // Anything said or typed while Maven waits on its question is the answer.
@@ -740,7 +841,7 @@ export function Board() {
     dict.stop();
     player.stop();
     setQuestion("");
-    pushTranscript({ kind: "q", text: q });
+    pushTranscript({ kind: "q", text: shown ?? q });
     void api.startLesson({
       mode: "question",
       question: q,
@@ -790,6 +891,14 @@ export function Board() {
         if (wasSpeaking) player.resume();
       },
     });
+  }
+
+  /** The speed key: each click goes one step faster (Shift-click: slower), round the list. */
+  function cycleSpeed(dir: 1 | -1) {
+    const i = Math.max(0, SPEEDS.indexOf(player.speed));
+    player.speed = SPEEDS[(i + dir + SPEEDS.length) % SPEEDS.length];
+    rerender();
+    if (settings) void api.saveSettings({ ...settings, speed: player.speed });
   }
 
   function again(mode: "deeper" | "expert" | "visualize", focus?: string) {
@@ -890,6 +999,7 @@ export function Board() {
 
   // Tell the notch island what the lesson is doing (only when it changes).
   const lastState = useRef("");
+  const heldRef = useRef(false);
   useEffect(() => {
     const live = phase === "lesson" || phase === "capturing" || phase === "context";
     const heard = listen
@@ -919,6 +1029,13 @@ export function Board() {
     if (json !== lastState.current) {
       lastState.current = json;
       void emit("board:state", st).catch(() => {});
+    }
+    // Paused (Space, a check-in, talking over Maven): every board's drawing waits too.
+    const hold = player.paused && !player.finishedPlaying;
+    if (hold !== heldRef.current) {
+      heldRef.current = hold;
+      canvas.current?.hold(hold);
+      for (const label of new Set(sheetOf.current.values())) void emitTo(label, "sheet:hold", { to: label, on: hold }).catch(() => {});
     }
   });
 
@@ -952,7 +1069,7 @@ export function Board() {
   };
   const clarifying = () => !!clarifyRef.current;
   const keyUp = (held: number) => dict.release(held);
-  const handlers = { close, drill, keyUp, askText, submitLearning, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
+  const handlers = { close, drill, keyUp, askText, submitLearning, openPart, askPart, closePart, partDone, askFromSheet, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
   const latest = useRef(handlers);
   latest.current = handlers;
 
@@ -977,7 +1094,7 @@ export function Board() {
         crumbs={crumbs}
         onCrumb={goTo}
         onClose={closeClick}
-        busy={waiting}
+        busy={waiting || (phase === "lesson" && loading)}
         chips={[status.model?.replace(/^Claude /, "").replace(/ \(OpenRouter\)$/, ""), status.ttft != null ? `${status.ttft} ms · $${(status.cost ?? 0).toFixed(4)}` : null, spendTxt].filter(Boolean) as string[]}
       />
 
@@ -989,12 +1106,25 @@ export function Board() {
         )}
       </AnimatePresence>
 
-      <div className="board">
-        <Canvas
-          ref={canvas}
-          onGrow={(w, h) => void api.growBoard(w, h).catch(() => {})}
-          onAsk={(it) => latest.current.askAbout(it.type === "code" ? `this code: ${(it.text ?? "").split("\n")[0].slice(0, 60)}` : (it.text ?? it.icon ?? it.type).slice(0, 80), it.type === "model3d" || it.type === "scene" ? "the 3D scene" : "the board")}
-        />
+      <div className="board" ref={boardEl}>
+        <Canvas ref={canvas} onGrow={(w, h) => void api.growBoard(w, h).catch(() => {})} onAsk={(it, at) => latest.current.openPart(it, at)} />
+        <AnimatePresence>
+          {part && (
+            <PartChat
+              key={`${part.x}:${part.y}:${part.label}`}
+              at={part}
+              value={partQ}
+              onChange={setPartQ}
+              onAsk={(q) => latest.current.askPart(q)}
+              onClose={() => latest.current.closePart()}
+              listening={dict.listening}
+              onMic={() => {
+                if (dict.listening) dict.stop();
+                else dict.start({ set: (t) => setPartQ(t), done: (t) => latest.current.askPart(t) });
+              }}
+            />
+          )}
+        </AnimatePresence>
         <AnimatePresence>
           {listen && (
             <motion.div key="listen" className="listen" initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 6, scale: 0.98 }} transition={SPRING}>
@@ -1172,60 +1302,45 @@ export function Board() {
         )}
       </AnimatePresence>
 
-      <div className="controls">
-        <IconButton title={player.paused ? "Resume (Space)" : "Pause (Space)"} onClick={() => player.togglePause()} disabled={!transcript.length || ended}>
-          <AnimatePresence mode="popLayout" initial={false}>
-            <motion.span key={player.paused ? "play" : "pause"} className="ic" initial={{ scale: 0.4, opacity: 0, rotate: -40 }} animate={{ scale: 1, opacity: 1, rotate: 0 }} exit={{ scale: 0.4, opacity: 0, rotate: 40 }} transition={SPRING}>
-              {player.paused ? <Play size={15} fill="currentColor" /> : <Pause size={15} fill="currentColor" />}
-            </motion.span>
-          </AnimatePresence>
-        </IconButton>
-        <IconButton title="Replay last step (Left arrow)" onClick={() => player.replay()} disabled={!transcript.length}>
-          <RotateCcw size={15} />
-        </IconButton>
-        <select
-          title="Speed"
-          className="speed"
-          value={player.speed}
-          onChange={(e) => {
-            player.speed = Number(e.target.value);
-            rerender();
-            if (settings) void api.saveSettings({ ...settings, speed: player.speed });
-          }}
-        >
-          {SPEEDS.map((v) => (
-            <option key={v} value={v}>
-              {v}x
-            </option>
-          ))}
-        </select>
-        <IconButton
-          on={player.quiet}
-          title="Quiet mode: captions instead of audio"
-          onClick={() => {
-            player.setQuiet(!player.quiet);
-            if (settings) void api.saveSettings({ ...settings, quiet: player.quiet });
-          }}
-        >
-          {player.quiet ? <VolumeX size={15} /> : <Volume2 size={15} />}
-        </IconButton>
-        <IconButton on={showTranscript} title="Transcript" onClick={() => setShowTranscript((v) => !v)}>
-          <ScrollText size={15} />
-        </IconButton>
+      <div className="dock">
+        <div className="tray" role="group" aria-label="Playback">
+          <Key big round tone="sky" title={player.paused ? "Resume (Space)" : "Pause (Space)"} onClick={() => player.togglePause()} disabled={!transcript.length || ended}>
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.span key={player.paused ? "play" : "pause"} className="ic" initial={{ scale: 0.4, opacity: 0, rotate: -40 }} animate={{ scale: 1, opacity: 1, rotate: 0 }} exit={{ scale: 0.4, opacity: 0, rotate: 40 }} transition={SPRING}>
+                {player.paused ? <Play size={16} fill="currentColor" /> : <Pause size={16} fill="currentColor" />}
+              </motion.span>
+            </AnimatePresence>
+          </Key>
+          <Key round title="Replay this step (Left arrow)" onClick={() => player.replay()} disabled={!transcript.length}>
+            <RotateCcw size={15} />
+          </Key>
+          <Key className="speed" title="Speed: click for faster, Shift-click for slower" onClick={(e) => cycleSpeed(e.shiftKey ? -1 : 1)}>
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.span key={player.speed} initial={{ y: 9, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -9, opacity: 0 }} transition={SPRING}>
+                {player.speed}×
+              </motion.span>
+            </AnimatePresence>
+          </Key>
+          <Key
+            round
+            on={player.quiet}
+            title={player.quiet ? "Captions on: click to hear Maven again" : "Quiet mode: captions instead of the voice"}
+            onClick={() => {
+              player.setQuiet(!player.quiet);
+              if (settings) void api.saveSettings({ ...settings, quiet: player.quiet });
+            }}
+          >
+            {player.quiet ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          </Key>
+          <Key round on={showTranscript} title="Transcript" onClick={() => setShowTranscript((v) => !v)}>
+            <ScrollText size={15} />
+          </Key>
+        </div>
         <span className="grow" />
-        <PillButton onClick={() => again("visualize")} disabled={!currentSelection} title="Explain it as a rich, interactive picture: panels, sequences, 3D you can turn">
-          <Shapes size={14} /> Visualize
-        </PillButton>
-        <PillButton onClick={() => again("deeper")} disabled={!currentSelection} title="Longer lesson: mechanism, edge cases, worked example">
-          <Layers size={14} /> Deeper
-        </PillButton>
-        <PillButton onClick={() => again("expert")} disabled={!currentSelection} title="Same on the strongest model">
-          <GraduationCap size={14} /> Expert
-        </PillButton>
         <div className="keep-wrap">
-          <PillButton accent onClick={() => setKeepMenu((v) => !v)} disabled={!transcript.length} title="Save transcript and board as a note">
-            <BookmarkPlus size={14} /> Keep
-          </PillButton>
+          <Key tone="butter" on={keepMenu} onClick={() => setKeepMenu((v) => !v)} disabled={!transcript.length} title="Save the transcript and the board as a note">
+            <BookmarkPlus size={15} /> Keep
+          </Key>
           <AnimatePresence>
             {keepMenu && (
               <motion.div className="keep-menu" initial={{ opacity: 0, y: 8, scale: 0.92 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 6, scale: 0.95 }} transition={SPRING} style={{ transformOrigin: "bottom right" }}>
@@ -1267,9 +1382,11 @@ export function Board() {
           }
           disabled={phase !== "lesson" && phase !== "context"}
         />
-        <motion.button
-          type="button"
-          className={`mic ${dict.listening ? "on" : ""}`}
+        <Key
+          round
+          small
+          on={dict.listening}
+          className={`mic${dict.listening ? " live" : ""}`}
           title={dict.listening ? "Stop listening" : "Talk"}
           disabled={phase !== "lesson" && phase !== "context"}
           onClick={() => {
@@ -1279,15 +1396,14 @@ export function Board() {
               dict.start({ set: (t) => setQuestion(t), done: (t) => latest.current.askText(t) });
             }
           }}
-          whileTap={{ scale: 0.9 }}
-          animate={dict.listening ? { scale: 1 + dict.level * 0.25 } : { scale: 1 }}
-          transition={{ type: "spring", stiffness: 400, damping: 20 }}
         >
-          <Mic size={16} />
-        </motion.button>
-        <motion.button type="submit" disabled={!question.trim()} whileTap={{ scale: 0.9 }} title="Ask">
-          <SendHorizontal size={16} />
-        </motion.button>
+          <motion.span className="ic" animate={dict.listening ? { scale: 1 + dict.level * 0.35 } : { scale: 1 }} transition={{ type: "spring", stiffness: 400, damping: 20 }}>
+            <Mic size={15} />
+          </motion.span>
+        </Key>
+        <Key round small tone="peach" submit title="Ask" disabled={!question.trim()}>
+          <SendHorizontal size={15} />
+        </Key>
       </form>
 
       <AnimatePresence>
@@ -1298,22 +1414,6 @@ export function Board() {
         )}
       </AnimatePresence>
     </div>
-  );
-}
-
-function IconButton({ children, title, onClick, disabled, on }: { children: React.ReactNode; title: string; onClick: () => void; disabled?: boolean; on?: boolean }) {
-  return (
-    <motion.button className={`icon ${on ? "on" : ""}`} title={title} onClick={onClick} disabled={disabled} whileHover={disabled ? undefined : { y: -1.5 }} whileTap={disabled ? undefined : { scale: 0.88 }} transition={SPRING}>
-      {children}
-    </motion.button>
-  );
-}
-
-function PillButton({ children, title, onClick, disabled, accent }: { children: React.ReactNode; title: string; onClick: () => void; disabled?: boolean; accent?: boolean }) {
-  return (
-    <motion.button className={`pill ${accent ? "accent" : ""}`} title={title} onClick={onClick} disabled={disabled} whileHover={disabled ? undefined : { y: -1.5 }} whileTap={disabled ? undefined : { scale: 0.93 }} transition={SPRING}>
-      {children}
-    </motion.button>
   );
 }
 

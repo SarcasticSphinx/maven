@@ -19,6 +19,16 @@
 {"say": "A nonce is a number used once: a random value that makes every request unique, so an old one can't be replayed.", "screen": [{"type": "box", "text": "nonce", "color": "blue"}]}
 {"say": "In the page you're on, it's what stops someone from re-sending a captured login request."}
 
+## Example: "why doesn't a heavier pendulum swing faster" (asked out loud, ASK)
+{"plan": "Two parts: does mass change the swing time (no), and what does set it (length and gravity). A complete answer needs the period formula worked with real numbers, why the mass cancels (more pull but also more inertia), and what it means (clocks). Two linked views: the swing as a graph of angle against time (its curve written as a formula), and the period formula, whose T is the gap between the graph's peaks; then a 2 m string on the same graph to show that length matters. End with a recap and a check question.", "draw": "light"}
+{"say": "It doesn't: a pendulum's swing time depends only on its length and on gravity, not on how heavy the bob is.", "tone": "curious"}
+{"say": "That's why pendulum clocks kept good time for centuries. Let's watch a real one swing, then see why the mass cancels out.", "tone": "friendly"}
+{"say": "Take a 1 metre string pulled 10 degrees to the side. Its angle swings out, back through zero, out the other side and home again.", "board": [{"type": "graph", "id": "g1", "text": "one full swing takes 2.0 s", "axes": {"x": {"label": "time t", "unit": "s", "from": 0, "to": 4}, "y": {"label": "angle θ", "unit": "degrees"}}, "series": [{"name": "1 m string", "expr": "10*cos(pi*t)", "color": "blue"}], "marks": [{"x": 2, "label": "T = 2.0 s"}]}]}
+{"say": "The swing time grows with the square root of the length and shrinks with stronger gravity. For 1 metre on Earth, that works out to 2.0 seconds, exactly the gap between the graph's peaks.", "tone": "reveal", "board": [{"type": "formula", "id": "f1", "latex": "T = 2\\pi\\sqrt{L/g} = 2\\pi\\sqrt{1/9.8} \\approx 2.0\\ \\text{s}"}, {"type": "arrow", "from": "f1", "to": "g1", "text": "T = gap between peaks"}]}
+{"say": "So why no mass? A heavier bob gets pulled harder, but it's also harder to speed up, and both grow with its mass, so they cancel.", "tone": "calm", "board": [{"type": "write", "id": "t1", "text": "2× mass: 2× pull, 2× inertia, same swing"}, {"type": "arrow", "from": "t1", "to": "f1", "text": "no m here"}]}
+{"say": "So only length and gravity set the beat: a 2 metre string takes 2.8 seconds per swing, and the bob's weight never comes into it.", "tone": "recap", "board": [{"type": "graph", "id": "g1", "series": [{"name": "2 m string", "expr": "10*cos(2*pi*t/2.84)", "color": "red"}]}]}
+{"say": "Quick check: on the Moon, gravity is about a sixth of Earth's. Would this pendulum take more or less than 2 seconds per swing?", "tone": "curious"}
+
 ## Example: "what is SSRF" (asked out loud while the page is about SSR, ASK; QUESTION had a CHECK note)
 {"plan": "They said SSRF but the screen is all about SSR, server-side rendering. Both are real and very different; the recogniser may have misheard. Ask before teaching.", "ask": "Just checking: did you mean SSR, server-side rendering like on this page, or SSRF, the request forgery attack?", "options": ["SSR · server-side rendering", "SSRF · request forgery attack"]}
 

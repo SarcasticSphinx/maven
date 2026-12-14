@@ -5,13 +5,13 @@
 //!
 //! Keys stay here in Rust; the webview never sees them.
 
-use crate::store::{ModelDef, ModelsConfig};
+use crate::store::{self, ModelDef, ModelsConfig};
 use anyhow::{anyhow, bail, Result};
 use futures_util::StreamExt;
 use once_cell::sync::Lazy;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// One shared HTTP/2 client: TLS + connection stay warm between hotkey presses.
 pub static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
@@ -77,6 +77,18 @@ impl Usage {
             self.input = req.estimate_tokens();
         }
     }
+
+    /// Copy where the wait went into a usage-log row, as ms after the lesson
+    /// started; `sent_ms` is when the request went out.
+    pub fn timing_into(&self, sent_ms: u64, row: &mut store::UsageRow) {
+        let at = |t: Option<u64>| t.map(|t| sent_ms + t);
+        row.sent_ms = Some(sent_ms);
+        row.first_byte_ms = at(self.first_event_ms);
+        row.first_think_ms = at(self.first_reasoning_ms);
+        row.first_text_ms = at(self.first_text_ms);
+        row.reasoning = self.reasoning;
+        row.upstream = self.upstream.clone();
+    }
 }
 
 #[derive(Default, Serialize, Clone, Debug)]
@@ -90,6 +102,23 @@ pub struct Usage {
     /// We stopped reading early: the provider's final counts never arrived.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// Where the wait went, in ms after the request was sent: the HTTP reply
+    /// started, the first streamed event, the first hidden reasoning (thinking)
+    /// and the first visible text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_event_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_reasoning_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_text_ms: Option<u64>,
+    /// Hidden reasoning tokens (already counted in `output`), when the provider reports them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<u64>,
+    /// Which upstream served the call (OpenRouter names one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
 }
 
 pub fn cost(m: &ModelDef, u: &Usage, free: bool) -> f64 {
@@ -132,6 +161,8 @@ pub async fn stream_until(
         .ok_or_else(|| anyhow!("unknown provider {}", model.provider))?;
 
     let anthropic = model.provider == "anthropic";
+    let t0 = Instant::now();
+    let now = move || t0.elapsed().as_millis() as u64;
     let resp = if anthropic {
         let system: Vec<Value> = req
             .system
@@ -210,22 +241,11 @@ pub async fn stream_until(
                     .map(String::from)
             })
             .unwrap_or_else(|| text.chars().take(300).collect());
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            let who = cfg.providers.get(&model.provider).map(|p| p.label.as_str()).unwrap_or(&model.provider);
-            bail!(
-                "{} {}: {} — {who} rejected the saved key. Copy the whole key again from {who}'s website and save it in Settings → API keys → {who}.",
-                model.label,
-                status.as_u16(),
-                msg
-            );
-        }
-        if status.as_u16() == 402 {
-            bail!("{} 402: {} — out of credit on this account.", model.label, msg);
-        }
-        bail!("{} {}: {}", model.label, status.as_u16(), msg);
+        let who = cfg.providers.get(&model.provider).map(|p| p.label.as_str()).unwrap_or(&model.provider);
+        bail!("{}", http_error(&model.label, who, status.as_u16(), &msg));
     }
 
-    let mut usage = Usage::default();
+    let mut usage = Usage { headers_ms: Some(now()), ..Default::default() };
     let mut buf = String::new();
     let mut bytes = resp.bytes_stream();
     while let Some(chunk) = bytes.next().await {
@@ -240,8 +260,14 @@ pub async fn stream_until(
                 continue;
             }
             let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+            usage.first_event_ms.get_or_insert_with(now);
             if anthropic {
                 match v["type"].as_str().unwrap_or("") {
+                    "content_block_start" => {
+                        if matches!(v["content_block"]["type"].as_str(), Some("thinking" | "redacted_thinking")) {
+                            usage.first_reasoning_ms.get_or_insert_with(now);
+                        }
+                    }
                     "message_start" => {
                         let u = &v["message"]["usage"];
                         usage.input = u["input_tokens"].as_u64().unwrap_or(0);
@@ -250,7 +276,13 @@ pub async fn stream_until(
                         usage.output = u["output_tokens"].as_u64().unwrap_or(0);
                     }
                     "content_block_delta" => {
+                        if v["delta"]["type"] == "thinking_delta" {
+                            usage.first_reasoning_ms.get_or_insert_with(now);
+                        }
                         if let Some(t) = v["delta"]["text"].as_str() {
+                            if !t.is_empty() {
+                                usage.first_text_ms.get_or_insert_with(now);
+                            }
                             if !on_text(t) {
                                 usage.stopped = true;
                                 return Ok(usage);
@@ -266,7 +298,19 @@ pub async fn stream_until(
                     _ => {}
                 }
             } else {
+                if usage.upstream.is_none() {
+                    usage.upstream = v.get("provider").and_then(Value::as_str).map(String::from);
+                }
+                let delta = v.pointer("/choices/0/delta");
+                let said = |k: &str| delta.and_then(|d| d.get(k)).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+                let details = delta.and_then(|d| d.get("reasoning_details")).and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+                if said("reasoning") || said("reasoning_content") || details {
+                    usage.first_reasoning_ms.get_or_insert_with(now);
+                }
                 if let Some(t) = v.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                    if !t.is_empty() {
+                        usage.first_text_ms.get_or_insert_with(now);
+                    }
                     if !on_text(t) {
                         usage.stopped = true;
                         return Ok(usage);
@@ -279,6 +323,7 @@ pub async fn stream_until(
                     usage.cache_read = cached;
                     usage.cache_write = written;
                     usage.output = u["completion_tokens"].as_u64().unwrap_or(0);
+                    usage.reasoning = u.pointer("/completion_tokens_details/reasoning_tokens").and_then(Value::as_u64);
                     usage.billed = u.get("cost").and_then(Value::as_f64);
                 }
                 if let Some(e) = v.get("error").filter(|e| e.is_object()) {
@@ -389,9 +434,38 @@ impl ObjectScanner {
     }
 }
 
+/// What a refused request tells the user. A key that hit the spending limit
+/// set on it is still a good key (OpenRouter answers 403 "Key limit exceeded"),
+/// so it gets its own advice instead of "save the key again".
+fn http_error(label: &str, who: &str, status: u16, msg: &str) -> String {
+    let m = msg.to_lowercase();
+    if (status == 401 || status == 403) && m.contains("limit") && (m.contains("key") || m.contains("exceeded")) {
+        return format!(
+            "{label} {status}: {msg} — the key works, but it has used up the spending limit set on it at {who}. Raise or remove that key's limit on {who}'s website; there is no need to save the key again."
+        );
+    }
+    match status {
+        401 | 403 => format!(
+            "{label} {status}: {msg} — {who} rejected the saved key. Copy the whole key again from {who}'s website and save it in Settings → API keys → {who}."
+        ),
+        402 => format!("{label} 402: {msg} — out of credit on this account."),
+        _ => format!("{label} {status}: {msg}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spent_key_limit_is_not_a_bad_key() {
+        let spent = http_error("Claude Haiku 5.5 (OpenRouter)", "OpenRouter", 403, "Key limit exceeded (total limit). $1.00 of $1.00 used; does not reset.");
+        assert!(spent.contains("spending limit") && !spent.contains("save it in Settings"), "{spent}");
+        let bad = http_error("Claude Haiku 5.5 (OpenRouter)", "OpenRouter", 401, "No auth credentials found");
+        assert!(bad.contains("rejected the saved key"), "{bad}");
+        assert!(http_error("x", "OpenRouter", 402, "Insufficient credits").contains("out of credit"));
+        assert_eq!(http_error("x", "OpenRouter", 500, "boom"), "x 500: boom");
+    }
 
     #[test]
     fn a_reply_cut_short_still_counts() {

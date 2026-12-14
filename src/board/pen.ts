@@ -10,6 +10,7 @@
 
 import opentype from "opentype.js";
 import fontUrl from "./fonts/excalifont-latin.ttf?url";
+import { monoMeasure } from "./iso/frame";
 
 let font: opentype.Font | null = null;
 // The very same font file is also registered with the browser ("Excalifont
@@ -61,6 +62,8 @@ type Job =
 const jobs: Job[] = [];
 let looping = false;
 let lastTick = 0;
+/** Maven is paused: nothing on the timeline moves until it carries on (see holdDrawing). */
+let heldAt: number | null = null;
 const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
 
 function finalize(j: Job) {
@@ -74,6 +77,12 @@ function finalize(j: Job) {
 }
 
 function tick() {
+  if (heldAt !== null) {
+    // paused: everything stays exactly where it is; holdDrawing(false) restarts the loop
+    looping = false;
+    for (const tip of tips) tip.style.opacity = "0";
+    return;
+  }
   const now = performance.now();
   lastTick = now;
   let tipJob: Extract<Job, { kind: "stroke" }> | null = null;
@@ -137,7 +146,28 @@ function schedule() {
 
 function push(j: Job) {
   jobs.push(j);
-  if (!looping) schedule();
+  if (!looping && heldAt === null) schedule();
+}
+
+/**
+ * Maven paused (or carries on): hold every drawing on the timeline where it
+ * is, half-drawn strokes included, and when it carries on move everything
+ * still to come later by the length of the pause, so it picks up from the
+ * same point. `pen`: the timeline whose free time moves with it.
+ */
+export function holdDrawing(on: boolean, pen?: Pen) {
+  const now = performance.now();
+  if (on) {
+    if (heldAt === null) heldAt = now;
+    return;
+  }
+  if (heldAt === null) return;
+  const from = heldAt;
+  const d = now - from;
+  heldAt = null;
+  for (const j of jobs) j.start += d;
+  pen?.shift(from, d);
+  if (jobs.length && !looping) schedule();
 }
 
 /** Finish every pending animation inside `root` at once (restored boards). */
@@ -215,6 +245,10 @@ export class Pen {
   }
   pause(ms: number) {
     this.free = Math.max(performance.now(), this.free) + ms;
+  }
+  /** Maven was paused at `from` for `d` ms: what was still to come moves later with it. */
+  shift(from: number, d: number) {
+    if (this.free > from) this.free += d;
   }
   /** ms from now until the pen is free. */
   get busyFor() {
@@ -450,16 +484,20 @@ export function labelWidth(text: string, size: number) {
 // clean outline that then fills in. (The screen overlay keeps the handwriting
 // above.)
 
-export const PILL_FONT = '500 12px "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace';
-export const CAPS_FONT = '600 10.5px "Geist Mono Variable", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace';
-export const TITLE_FONT = '600 15px "Geist Variable", "Geist", -apple-system, system-ui, sans-serif';
+// What travels on an arrow is set like the scenes' link chips, in the code font
+// (Recursive with its Mono and Casual axes: 0.6 em a character, so it is measured
+// by count; a canvas can't set those axes). Titles and small caps are Fredoka.
+export const PILL_FONT = '500 12px "Recursive Variable", ui-monospace, "SF Mono", Menlo, monospace';
+export const CODE_AXES = '"MONO" 1, "CASL" 1';
+export const CAPS_FONT = '600 10.5px "Fredoka Variable", "Fredoka", -apple-system, system-ui, sans-serif';
+export const TITLE_FONT = '600 15px "Fredoka Variable", "Fredoka", -apple-system, system-ui, sans-serif';
 const BOARD_INK = "#1f1d1b";
 const BOARD_PAPER = "#fffdf8";
 
 /** The board's fonts, loaded (labels are measured with them). */
 export const boardFontsReady: Promise<void> = (() => {
   try {
-    return Promise.all([PILL_FONT, CAPS_FONT, TITLE_FONT, '450 19px "Geist Variable"'].map((f) => document.fonts.load(f).catch(() => []))).then(() => {});
+    return Promise.all([PILL_FONT, CAPS_FONT, TITLE_FONT, '600 12px "Fredoka Variable"', '500 19px "Nunito Variable"'].map((f) => document.fonts.load(f).catch(() => []))).then(() => {});
   } catch {
     return Promise.resolve();
   }
@@ -467,6 +505,7 @@ export const boardFontsReady: Promise<void> = (() => {
 
 let measureCtx: CanvasRenderingContext2D | null | undefined;
 function textWidth(text: string, font: string): number {
+  if (font === PILL_FONT) return monoMeasure(text, 12);
   if (measureCtx === undefined) {
     try {
       measureCtx = document.createElement("canvas").getContext("2d");
@@ -538,6 +577,7 @@ export function pillLabel(
     fill: opts.color ?? BOARD_INK,
   });
   t.style.font = KIND_FONT[kind];
+  if (KIND_FONT[kind] === PILL_FONT) t.style.fontVariationSettings = CODE_AXES;
   if (kind === "caps") t.style.letterSpacing = `${CAPS_SPACING}px`;
   t.textContent = shown;
   g.appendChild(t);

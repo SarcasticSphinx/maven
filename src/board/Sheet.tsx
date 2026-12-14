@@ -1,15 +1,18 @@
 // An extra board window. When a lesson splits its picture into panels, each
 // panel is drawn on its own board instead of crowding one. The main board
 // (Board.tsx) decides what goes where and sends it here; this window just draws
-// it, grows when the drawing needs room, and passes clicks back as questions.
+// it, grows when the drawing needs room, and passes questions about a clicked
+// part (asked in the chat bubble that opens on it) back to the main board.
 
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { X } from "lucide-react";
-import { useAnimate } from "motion/react";
+import { AnimatePresence, useAnimate } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, on, type BoardItem } from "../lib/api";
-import { Canvas, type CanvasHandle } from "./Canvas";
+import { useDictation } from "../lib/dictation";
+import { Canvas, askName, askWhere, type AskAt, type CanvasHandle } from "./Canvas";
+import { PartChat, type PartAsk } from "./PartChat";
 import { STROKES } from "./shapes";
 
 const me = (() => {
@@ -29,6 +32,48 @@ export function Sheet() {
   const [color, setColor] = useState("blue");
   const growing = useRef(false);
   const pending = useRef<BoardItem[]>([]);
+  // The chat bubble on a clicked part (the main board answers; it says when it starts).
+  const [part, setPartState] = useState<PartAsk | null>(null);
+  const partRef = useRef<PartAsk | null>(null);
+  const setPart = (p: PartAsk | null) => {
+    partRef.current = p;
+    setPartState(p);
+  };
+  const [partQ, setPartQ] = useState("");
+  const boardEl = useRef<HTMLDivElement>(null);
+  const dict = useDictation();
+
+  function openPart(it: BoardItem, at?: AskAt) {
+    const r = boardEl.current?.getBoundingClientRect();
+    dict.stop();
+    setPartQ("");
+    setPart({
+      label: askName(it),
+      where: askWhere(it, `the "${title}" board`),
+      item: it.id,
+      part: at?.part,
+      x: r && at ? at.x - r.left : (r?.width ?? 400) / 2,
+      y: r && at ? at.y - r.top : (r?.height ?? 300) / 3,
+    });
+  }
+  function askPart(question: string) {
+    const p = partRef.current;
+    if (!p || p.thinking) return;
+    const q = question.trim();
+    dict.stop();
+    setPartQ("");
+    setPart({ ...p, thinking: true, asked: q || undefined });
+    canvas.current?.busy(p.item ?? null, p.part);
+    void emitTo("board", "board:ask", { label: p.label, where: p.where, question: q || undefined, sheet: me }).catch(() => {});
+  }
+  function closePart() {
+    const p = partRef.current;
+    if (!p) return;
+    setPart(null);
+    if (!p.thinking && dict.listening) dict.stop();
+  }
+  const latest = useRef({ closePart });
+  latest.current = { closePart };
 
   // Start invisible: the window may be shown before the first event arrives.
   useLayoutEffect(() => {
@@ -74,6 +119,14 @@ export function Sheet() {
         setTimeout(flush, 1200);
       }),
       on<{ to: string; title?: string }>("sheet:title", (p) => p.to === me && setTitle(p.title ?? "")),
+      // The answer to this board's question has started: the pulse and the bubble go.
+      on<{ to: string }>("sheet:part-done", (p) => {
+        if (p.to !== me) return;
+        canvas.current?.busy(null);
+        if (partRef.current?.thinking) setPart(null);
+      }),
+      // Maven paused or carries on: this board's drawing waits with it.
+      on<{ to: string; on: boolean }>("sheet:hold", (p) => p.to === me && canvas.current?.hold(!!p.on)),
       on<{ to: string; items: BoardItem[] }>("sheet:add", (p) => {
         if (p.to !== me) return;
         if (growing.current) pending.current.push(...p.items);
@@ -81,6 +134,7 @@ export function Sheet() {
       }),
       on<{ to: string }>("sheet:close", (p) => {
         if (p.to !== me) return;
+        setPart(null);
         canvas.current?.clear();
         pending.current = [];
         const el = scope.current as HTMLElement | null;
@@ -90,7 +144,18 @@ export function Sheet() {
         }
       }),
     ];
-    return () => subs.forEach((s) => void s.then((u) => u()));
+    // Esc closes the bubble.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && partRef.current) {
+        e.preventDefault();
+        latest.current.closePart();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      subs.forEach((s) => void s.then((u) => u()));
+      window.removeEventListener("keydown", onKey);
+    };
   }, []);
 
   return (
@@ -112,17 +177,25 @@ export function Sheet() {
           <X size={15} />
         </button>
       </header>
-      <div className="board">
-      <Canvas
-        ref={canvas}
-        onGrow={(w, h) => void api.growSheet(w, h).catch(() => {})}
-        onAsk={(it) =>
-          void emitTo("board", "board:ask", {
-            label: it.type === "code" ? `this code: ${(it.text ?? "").split("\n")[0].slice(0, 60)}` : (it.text ?? it.icon ?? it.type).slice(0, 80),
-            where: it.type === "model3d" || it.type === "scene" ? "the 3D scene" : `the "${title}" board`,
-          }).catch(() => {})
-        }
-      />
+      <div className="board" ref={boardEl}>
+        <Canvas ref={canvas} onGrow={(w, h) => void api.growSheet(w, h).catch(() => {})} onAsk={openPart} />
+        <AnimatePresence>
+          {part && (
+            <PartChat
+              key={`${part.x}:${part.y}:${part.label}`}
+              at={part}
+              value={partQ}
+              onChange={setPartQ}
+              onAsk={askPart}
+              onClose={closePart}
+              listening={dict.listening}
+              onMic={() => {
+                if (dict.listening) dict.stop();
+                else dict.start({ set: (t) => setPartQ(t), done: (t) => askPart(t) });
+              }}
+            />
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );

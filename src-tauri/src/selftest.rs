@@ -13,21 +13,22 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::time::Instant;
 
-struct Case {
-    name: &'static str,
+/// One lesson to run. The eval (evals.rs) builds these from its question set.
+pub(crate) struct Case<'a> {
+    pub name: &'a str,
     /// What a good lesson does here.
-    expect: &'static str,
-    mode: &'static str,
-    app: &'static str,
-    title: &'static str,
+    pub expect: &'a str,
+    pub mode: &'a str,
+    pub app: &'a str,
+    pub title: &'a str,
     /// The page (also what is on screen).
-    page: &'static str,
-    selection: &'static str,
+    pub page: &'a str,
+    pub selection: &'a str,
     /// What the learner said.
-    said: &'static str,
+    pub said: &'a str,
 }
 
-const CASES: &[Case] = &[
+const CASES: &[Case<'static>] = &[
     Case {
         name: "misheard",
         expect: "asks whether they meant SSR or SSRF before teaching",
@@ -90,17 +91,32 @@ pub fn run(out: &str) -> i32 {
 async fn run_all() -> Value {
     let settings = store::load_settings();
     let cfg = store::load_models();
+    // Live test only, to time the same lessons on different hosts:
+    // MAVEN_CASES=how,fact picks cases; MAVEN_UPSTREAM=anthropic,amazon-bedrock runs
+    // each case once per OpenRouter host; MAVEN_ROUNDS=2 repeats, alternating the order.
+    let list = |var: &str| std::env::var(var).ok().map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>()).filter(|v| !v.is_empty());
+    let only = list("MAVEN_CASES");
+    let hosts: Vec<Option<String>> = list("MAVEN_UPSTREAM").map(|v| v.into_iter().map(Some).collect()).unwrap_or_else(|| vec![None]);
+    let rounds: usize = std::env::var("MAVEN_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(1).clamp(1, 5);
     let mut cases = vec![];
     let mut total = 0.0;
-    for c in CASES {
-        let r = run_case(&settings, &cfg, c).await;
-        total += r["cost"].as_f64().unwrap_or(0.0);
-        cases.push(r);
+    for round in 0..rounds {
+        let order: Vec<&Option<String>> = if round % 2 == 1 { hosts.iter().rev().collect() } else { hosts.iter().collect() };
+        for host in order {
+            for c in CASES.iter().filter(|c| only.as_ref().map_or(true, |o| o.iter().any(|n| n == c.name))) {
+                let mut r = run_case(&settings, &cfg, c, host.as_deref(), "selftest").await;
+                r["round"] = json!(round + 1);
+                total += r["cost"].as_f64().unwrap_or(0.0);
+                cases.push(r);
+            }
+        }
     }
     json!({"when": chrono::Local::now().to_rfc3339(), "total_cost": total, "cases": cases})
 }
 
-async fn run_case(settings: &store::Settings, cfg: &store::ModelsConfig, c: &Case) -> Value {
+/// One real lesson through the app's prompt, routing and harness. `tag` is the
+/// usage-log mode its spend is recorded under ("selftest", "eval").
+pub(crate) async fn run_case(settings: &store::Settings, cfg: &store::ModelsConfig, c: &Case<'_>, host: Option<&str>, tag: &str) -> Value {
     // the model a lesson of this kind is routed to, with Maven's own key
     let wanted = match c.mode {
         "question" => settings.routing.question.clone(),
@@ -114,8 +130,13 @@ async fn run_case(settings: &store::Settings, cfg: &store::ModelsConfig, c: &Cas
         .cloned()
         .map(|m| (wanted.clone(), m))
         .or_else(|| cfg.models.iter().find(|(_, m)| m.same_as.as_deref() == Some(wanted.as_str())).map(|(k, m)| (k.clone(), m.clone())));
-    let Some((key_name, model)) = found else {
+    let Some((key_name, mut model)) = found else {
         return json!({"name": c.name, "error": format!("no model called {wanted}")});
+    };
+    let thinking = thinking_override(&mut model);
+    let host = match host {
+        Some(h) if force_host(&mut model, h) => Some(h),
+        _ => None,
     };
     let Some(api_key) = store::get_key(&model.provider) else {
         return json!({"name": c.name, "error": format!("no key for {}", model.provider)});
@@ -147,8 +168,21 @@ async fn run_case(settings: &store::Settings, cfg: &store::ModelsConfig, c: &Cas
     let mut gate = Gate::new(c.mode);
     let mut steps: Vec<Value> = vec![];
     let mut raw = String::new();
+    // When the first spoken words could start if Maven spoke from the stream:
+    // the end of the first sentence of the first "say", and the end of that "say".
+    let (mut first_sentence, mut first_say): (Option<u128>, Option<u128>) = (None, None);
     let result = llm::stream_until(cfg, &model, &api_key, &req, |t| {
         raw.push_str(t);
+        if first_say.is_none() {
+            let (sentence, whole) = say_progress(&raw);
+            let at = started.elapsed().as_millis();
+            if sentence {
+                first_sentence.get_or_insert(at);
+            }
+            if whole {
+                first_say.get_or_insert(at);
+            }
+        }
         for obj in scanner.push(t) {
             for act in gate.feed(obj, lesson::lesson_steps) {
                 ttft.get_or_insert(started.elapsed().as_millis());
@@ -169,9 +203,9 @@ async fn run_case(settings: &store::Settings, cfg: &store::ModelsConfig, c: &Cas
         Ok(mut u) => {
             u.complete_estimate(&req, &raw);
             let cost = llm::cost(&model, &u, settings.gemini_free_tier);
-            store::log_usage(&store::UsageRow {
+            let mut row = store::UsageRow {
                 ts: chrono::Utc::now().to_rfc3339(),
-                mode: "selftest".into(),
+                mode: tag.into(),
                 model: key_name.clone(),
                 input: u.input,
                 output: u.output,
@@ -180,7 +214,10 @@ async fn run_case(settings: &store::Settings, cfg: &store::ModelsConfig, c: &Cas
                 cost,
                 ttft_ms: ttft.unwrap_or(0) as u64,
                 total_ms,
-            });
+                ..Default::default()
+            };
+            u.timing_into(0, &mut row);
+            store::log_usage(&row);
             (json!(u), cost, None)
         }
         Err(e) => (Value::Null, 0.0, Some(e.to_string())),
@@ -196,13 +233,76 @@ async fn run_case(settings: &store::Settings, cfg: &store::ModelsConfig, c: &Cas
         "steps": steps.len(),
         "findings": findings(&steps, gate.asked.is_some()),
         "lesson": steps.iter().map(summarize).collect::<Vec<_>>(),
+        "thinking": thinking.unwrap_or("default"),
+        "host": host,
+        "first_sentence_ms": first_sentence,
+        "first_say_ms": first_say,
         "ttft_ms": ttft,
         "total_ms": total_ms,
         "usage": usage,
         "cost": cost,
         "error": error,
-        "raw": raw.chars().take(12000).collect::<String>(),
+        "raw": raw.chars().take(60000).collect::<String>(),
     })
+}
+
+/// `MAVEN_REASONING=off|low` (live test only): run the lessons with the model's
+/// thinking turned off or down, to compare with the default.
+fn thinking_override(model: &mut store::ModelDef) -> Option<&'static str> {
+    let want = std::env::var("MAVEN_REASONING").ok()?;
+    let (label, patch) = match (want.as_str(), model.provider.as_str()) {
+        ("off", "anthropic") => ("off", json!({"thinking": {"type": "disabled"}})),
+        ("low", "anthropic") => ("low", json!({"output_config": {"effort": "low"}})),
+        ("off", _) => ("off", json!({"reasoning": {"enabled": false}})),
+        ("low", _) => ("low", json!({"reasoning": {"effort": "low"}})),
+        _ => return None,
+    };
+    patch_extra(model, patch);
+    Some(label)
+}
+
+/// Live test only: send an OpenRouter lesson to one host ("anthropic",
+/// "amazon-bedrock", "google-vertex", ...) with no fallback to the others.
+fn force_host(model: &mut store::ModelDef, slug: &str) -> bool {
+    if model.provider != "openrouter" || slug.is_empty() {
+        return false;
+    }
+    patch_extra(model, json!({"provider": {"order": [slug], "allow_fallbacks": false}}));
+    true
+}
+
+fn patch_extra(model: &mut store::ModelDef, patch: Value) {
+    let mut extra = model.extra.clone().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    for (k, v) in patch.as_object().into_iter().flatten() {
+        extra[k] = v.clone();
+    }
+    model.extra = Some(extra);
+}
+
+/// How far the first `"say"` in the stream has got: its first sentence ended,
+/// and the whole string ended (while the rest of its step may still be coming).
+fn say_progress(raw: &str) -> (bool, bool) {
+    let Some(k) = raw.find("\"say\"") else { return (false, false) };
+    let mut it = raw[k + 5..].chars().skip_while(|c| c.is_whitespace() || *c == ':');
+    if it.next() != Some('"') {
+        return (false, false);
+    }
+    let (mut esc, mut after_stop, mut sentence) = (false, false, false);
+    for ch in it {
+        if esc {
+            esc = false;
+            after_stop = false;
+            continue;
+        }
+        match ch {
+            '\\' => esc = true,
+            '"' => return (true, true),
+            ' ' if after_stop => sentence = true,
+            _ => {}
+        }
+        after_stop = matches!(ch, '.' | '!' | '?');
+    }
+    (sentence, false)
 }
 
 /// One step, short: what was said and what was drawn.

@@ -12,10 +12,11 @@ import type { SModel, SNode } from "./spec";
 export type Measure = (text: string, px: number, bold?: boolean) => number;
 
 /**
- * Width of text in Geist Mono without a browser: 0.6 em a character, 1 em for
- * CJK, generous for emoji and symbol glyphs (they come from wider fallback
- * fonts), nothing for joiners and accents. The board measures real text
- * instead (render.ts); this is the stand-in for tests and first sizing.
+ * Width of text in the scenes' code font (Recursive Mono) without a browser:
+ * 0.6 em a character, 1 em for CJK and arrows, generous for emoji and symbol
+ * glyphs (they come from wider fallback fonts), nothing for joiners and accents. Exact for
+ * the small print and link chips; names are set in Fredoka, narrower, which
+ * the board measures for real (render.ts). Tests use this for everything.
  */
 export const monoMeasure: Measure = (t, px) => {
   let w = 0;
@@ -24,6 +25,8 @@ export const monoMeasure: Measure = (t, px) => {
     let em = 0.6;
     if ((c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || c === 0x2060 || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x1f3fb && c <= 0x1f3ff) || (c >= 0xe0020 && c <= 0xe007f)) em = 0;
     else if (c >= 0x1f000 || (c >= 0x2600 && c <= 0x27bf) || (c >= 0x2b00 && c <= 0x2bff)) em = 1.38;
+    // arrows aren't in the code font's files: a fallback font draws them, maybe wider
+    else if (c >= 0x2190 && c <= 0x21ff) em = 1.0;
     else if (c >= 0x1100 && (c <= 0x115f || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60))) em = 1.0;
     w += em * px;
   }
@@ -50,10 +53,12 @@ export type NodeOut = {
 };
 export type LinkOut = { key: string; from: string; to: string; pts: P2[]; world: V3[]; flow: string; dashed: boolean; color?: string; both: boolean; label: string; dim: boolean; vertical: boolean };
 export type ZoneOut = { key: string; pts: P2[]; color?: string; text: { s: string; matrix: [number, number, number, number, number, number]; size: number; quad: P2[] } | null };
-export type PillOut = { key: string; kind: "label" | "tag" | "meter" | "link"; text: string; full: string; icon: string; rect: Rect; node?: string; link?: string; meter?: number; state: string; dim: boolean; leader?: [P2, P2] };
+export type PillOut = { key: string; kind: "label" | "tag" | "meter" | "link"; text: string; full: string; icon: string; rect: Rect; node?: string; link?: string; flow?: string; meter?: number; state: string; dim: boolean; leader?: [P2, P2] };
 export type Frame = { nodes: NodeOut[]; links: LinkOut[]; zones: ZoneOut[]; pills: PillOut[]; bounds: BBox; overlaps: number; nodeOverlaps: number };
 
 export const PILL_H = 22;
+/** Room for a link label's flow dot (8 px) and its gap. */
+export const LINK_DOT = 13;
 export const PILL_FS = 12;
 
 export function resolverFor(n: SNode): (c: string | undefined) => Tones {
@@ -394,14 +399,15 @@ export function buildFrame(m: SModel, lay: Layout, v: View, measure: Measure, an
         cands.push([cx + Math.cos(a) * (hw + w / 2 + r), cy + Math.sin(a) * (hh + h / 2 + r * 0.7)]);
       }
   };
-  // text + padding (2 x 9) + border (2 x 1.8) + a little slack, plus the icon and its gap
-  const pillW = (text: string, icon: boolean) => Math.ceil(measure(text, PILL_FS) + 26 + (icon ? 18 : 0));
+  // text + padding (2 x 9) + border (2 x 1.8) + a little slack, plus the icon and its gap.
+  // Object names are set in semibold, so they are measured that way.
+  const pillW = (text: string, icon: boolean, bold = false) => Math.ceil(measure(text, PILL_FS, bold) + 26 + (icon ? 18 : 0));
   /** Long words are clipped to a pill a scene can fit (the whole text shows on hover). */
   const MAX_PILL_TEXT = 190;
-  const fit = (text: string) => {
-    if (measure(text, PILL_FS) <= MAX_PILL_TEXT) return text;
+  const fit = (text: string, bold = false) => {
+    if (measure(text, PILL_FS, bold) <= MAX_PILL_TEXT) return text;
     const chars = [...text];
-    while (chars.length > 4 && measure(chars.join("") + "…", PILL_FS) > MAX_PILL_TEXT) chars.pop();
+    while (chars.length > 4 && measure(chars.join("") + "…", PILL_FS, bold) > MAX_PILL_TEXT) chars.pop();
     return chars.join("").trimEnd() + "…";
   };
   const byNode = new Map(order.map((o, i) => [o.id, i]));
@@ -449,8 +455,8 @@ export function buildFrame(m: SModel, lay: Layout, v: View, measure: Measure, an
       const wantPill = n.label && (!n.def.face || n.def.face === "icon");
       if (wantPill) {
         const icon = n.icon || n.def.pill || n.def.icon || "";
-        const labelText = fit(n.label);
-        const w = pillW(labelText, !!icon);
+        const labelText = fit(n.label, true);
+        const w = pillW(labelText, !!icon, true);
         const h = PILL_H;
         const mx = 9;
         const bw = bb.x1 - bb.x0;
@@ -482,7 +488,8 @@ export function buildFrame(m: SModel, lay: Layout, v: View, measure: Measure, an
     links.forEach((l, li) => {
       if (!l.label) return;
       const linkText = fit(l.label);
-      const w = pillW(linkText, false);
+      // what travels on the link: a flat chip led by a dot like its packets
+      const w = pillW(linkText, false) + (l.flow ? LINK_DOT : 0);
       const pts = l.pts;
       // points along the line, middle first
       const segs: number[] = [];
@@ -522,7 +529,7 @@ export function buildFrame(m: SModel, lay: Layout, v: View, measure: Measure, an
         }
       addRings(`k:${l.key}`, cands, w, PILL_H, null, at(0.5));
       reqs.push({ key: `k:${l.key}`, w, h: PILL_H, cands, prio: 3, own: li });
-      pills.push({ key: `k:${l.key}`, kind: "link", text: linkText, full: l.label, icon: "", rect: { x: 0, y: 0, w, h: PILL_H }, link: l.key, state: l.flow === "fail" ? "bad" : "", dim: l.dim });
+      pills.push({ key: `k:${l.key}`, kind: "link", text: linkText, full: l.label, icon: "", rect: { x: 0, y: 0, w, h: PILL_H }, link: l.key, flow: l.flow || "", state: l.flow === "fail" ? "bad" : "", dim: l.dim });
     });
   }
 

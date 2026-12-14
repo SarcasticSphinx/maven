@@ -16,7 +16,7 @@ import { toPng } from "html-to-image";
 import katex from "katex";
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BoardItem } from "../lib/api";
-import { Pen, boardFontsReady, drawGroup, drawShape, fadeIn, finishAll, makeTip, pillLabel, pillWidth, reveal, revealIn, stroke, typeHtml } from "./pen";
+import { Pen, boardFontsReady, drawGroup, drawShape, fadeIn, finishAll, holdDrawing, makeTip, pillLabel, pillWidth, reveal, revealIn, stroke, typeHtml } from "./pen";
 import { CYCLE, FILLS, INK, PAPER, PATTERN_DEFS, RULE, SHAPE_PADDING, STROKES, fillStyleOf, isShape, outlineKind, roundRect, shapeArt, type Shape } from "./shapes";
 import { findIcon } from "./icons";
 import type { Model3D } from "./model3d";
@@ -26,6 +26,7 @@ import { canvasMeasure, mountScene, type SceneHandle } from "./iso/render";
 import { stillObject } from "./iso/still";
 import { cardSize, modelFrom, solve } from "./iso/solve";
 import { describe as describeScene, type SceneIn } from "./iso/spec";
+import { buildPlot, describeGraph, PLOT_H, PLOT_W, type GraphSpec } from "./plot";
 
 const NODE_TYPES = new Set(["write", "formula", "box", "graph", "table", "icon", "code", "sequence", "model3d", "scene"]);
 /** The steps a scene has received so far (each step is the item as the lesson sent it). */
@@ -57,7 +58,14 @@ export type CanvasHandle = {
   summary: () => string;
   element: () => HTMLDivElement | null;
   snapshot: () => Promise<string | undefined>;
+  /** Maven paused (true) or carries on (false): the drawing waits with it. */
+  hold: (on: boolean) => void;
+  /** Maven is working on a question about this item (in a scene: this part); null clears it. */
+  busy: (id: string | null, part?: string) => void;
 };
+
+/** Where an item was clicked (on screen), and which part of a scene. */
+export type AskAt = { x: number; y: number; part?: string };
 
 let autoId = 0;
 const hash = (s: string) => {
@@ -77,7 +85,7 @@ function sv<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, 
 const overlaps = (a: Rect, b: Rect, m = MARGIN) => a.x < b.x + b.w + m && a.x + a.w + m > b.x && a.y < b.y + b.h + m && a.y + a.h + m > b.y;
 const shapeOf = (it: BoardItem): Shape => (isShape(it.shape) ? it.shape : "rect");
 
-export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height: number) => void; onAsk?: (item: BoardItem) => void }>(function Canvas({ onGrow, onAsk }, ref) {
+export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height: number) => void; onAsk?: (item: BoardItem, at?: AskAt) => void }>(function Canvas({ onGrow, onAsk }, ref) {
   const [items, setItems] = useState<BoardItem[]>([]);
   const itemsRef = useRef<BoardItem[]>([]);
   const viewport = useRef<HTMLDivElement>(null);
@@ -86,8 +94,10 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
   const frames = useRef<SVGSVGElement>(null);
   const region = useRef(new Map<string, string>()); // node id -> frame id ("" = free)
   const seqDone = useRef(new Map<string, number>()); // sequence id -> parts already drawn
+  const graphDone = useRef(new Map<string, Set<string>>()); // graph id -> curves and marks already drawn
   const front = useRef<SVGSVGElement>(null);
   const nodeEls = useRef(new Map<string, HTMLElement>());
+  const busyItem = useRef<string | null>(null);
   const pos = useRef(new Map<string, Rect>());
   const order = useRef<string[]>([]);
   const flowLast = useRef<string | null>(null);
@@ -99,6 +109,10 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
   const restored = useRef(new Set<string>()); // restored boards: write at once, no animation
   const inks = useRef(new Map<string, SVGGElement>()); // the hand-written letters, kept
   const pen = useRef(new Pen());
+  // Maven paused: drawing waits, and scene starts or camera moves that come due meanwhile run when it carries on.
+  const paused = useRef(false);
+  const heldActions = useRef<(() => void)[]>([]);
+  const whenPlaying = (fn: () => void) => (paused.current ? heldActions.current.push(fn) : fn());
   const view = useRef<View>({ x: 0, y: 0, z: 1 });
   const manual = useRef(false);
   const [zoomPct, setZoomPct] = useState(100);
@@ -119,6 +133,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
     front.current?.replaceChildren();
     region.current.clear();
     seqDone.current.clear();
+    graphDone.current.clear();
     if (front.current) pen.current.tip = makeTip(front.current);
     pos.current.clear();
     order.current = [];
@@ -130,6 +145,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
     restored.current.clear();
     inks.current.clear();
     pen.current.reset();
+    heldActions.current = [];
     manual.current = false;
     view.current = { x: 0, y: 0, z: 1 };
     applyView(false);
@@ -175,6 +191,26 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           };
           continue;
         }
+        if (at >= 0 && item.type === "graph" && next[at].type === "graph") {
+          // A graph sent again keeps its curves and adds the new ones (a curve
+          // with the same name is replaced), so a lesson can add one curve per
+          // step. Only the new curves are drawn live.
+          const was = next[at];
+          const add = Array.isArray(item.series) ? item.series : [];
+          const names = new Set(add.map((s) => s.name).filter(Boolean));
+          next[at] = {
+            ...was,
+            ...item,
+            text: item.text ?? was.text,
+            axes: { x: { ...was.axes?.x, ...item.axes?.x }, y: { ...was.axes?.y, ...item.axes?.y } },
+            params: { ...was.params, ...item.params },
+            series: [...(was.series ?? []).filter((s) => !s.name || !names.has(s.name)), ...add],
+            marks: [...(was.marks ?? []), ...(item.marks ?? [])],
+            x: was.x,
+            y: was.y,
+          };
+          continue;
+        }
         if (at >= 0) {
           const old = pos.current.get(item.id!);
           if (old) Object.assign(item, { x: old.x, y: old.y });
@@ -199,6 +235,31 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
       commit(list.map((i) => ({ ...i })));
     },
     items: () => itemsRef.current,
+    hold(on) {
+      if (paused.current === on) return;
+      paused.current = on;
+      holdDrawing(on, pen.current);
+      for (const el of nodeEls.current.values()) el.querySelector<HTMLDivElement & { __iso?: SceneHandle }>(".iso-host")?.__iso?.pause(on);
+      if (!on) {
+        const due = heldActions.current;
+        heldActions.current = [];
+        for (const fn of due) fn();
+      }
+    },
+    busy(id, part) {
+      const sceneOf = (el?: HTMLElement) => el?.querySelector<HTMLDivElement & { __iso?: SceneHandle }>(".iso-host")?.__iso;
+      if (busyItem.current) {
+        const was = nodeEls.current.get(busyItem.current);
+        was?.classList.remove("busy");
+        sceneOf(was)?.busy(null);
+      }
+      busyItem.current = id;
+      if (!id) return;
+      const el = nodeEls.current.get(id);
+      const scene = sceneOf(el);
+      if (scene && part) scene.busy(part);
+      else el?.classList.add("busy");
+    },
     summary() {
       return itemsRef.current
         .map((i) => {
@@ -210,6 +271,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           if (i.type === "scene") return `${i.id}: ${describeScene(modelFrom(sceneSteps(i)))}`;
           if (i.type === "code") return `${i.id}: code ${i.lang ?? ""} "${(i.text ?? "").split("\n")[0]}…"`;
           if (i.type === "icon") return `${i.id}: icon ${i.icon ?? ""} "${i.text ?? ""}"${i.in ? ` in ${i.in}` : ""}`;
+          if (i.type === "graph") return `${i.id}: ${describeGraph(i as GraphSpec)}`;
           if (DECOR_TYPES.has(i.type)) return `${i.id}: ${i.type} on ${i.target}`;
           const label = i.text ?? i.latex ?? i.rows?.map((r) => r.join(" | ")).join(" / ") ?? i.type;
           return `${i.id}: ${i.type}${i.shape ? ` (${i.shape})` : ""} "${label}"`;
@@ -591,10 +653,28 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
             for (const y of ys.slice(1, -1)) lines.push(sv("path", { d: `M${x0 + 1} ${y}H${x1 - 1}`, stroke: y === head ? INK : RULE, "stroke-width": y === head ? 1.4 : 1 }, g));
             if (live) drawShape(P, lines, solid, 2.2);
           });
-        } else if (it.type === "graph" && !drawn.current.has(id)) {
-          drawn.current.add(id);
-          el.querySelectorAll<SVGPathElement>("svg path.g-line").forEach((p) => stroke(P, p, 1.4, 120, 900));
-          el.querySelectorAll<SVGElement>("svg .g-dots").forEach((d) => fadeIn(P, d, 160));
+        } else if (it.type === "graph") {
+          // Axes first, then each curve with its dots and name, in order, then
+          // the reference marks. A graph sent again draws only what is new.
+          const instant = restored.current.has(id);
+          if (!drawn.current.has(id)) {
+            drawn.current.add(id);
+            if (!instant) {
+              el.querySelectorAll<SVGPathElement>("svg path.g-axis").forEach((p) => stroke(P, p, 2.4, 80, 420));
+              el.querySelectorAll<SVGElement>("svg .g-grid, svg .g-ticks").forEach((d) => fadeIn(P, d, 160));
+            }
+          }
+          const done = graphDone.current.get(id) ?? new Set<string>();
+          graphDone.current.set(id, done);
+          el.querySelectorAll<SVGGElement>("svg g.g-series, svg g.g-mark").forEach((g) => {
+            const key = g.dataset.key ?? "";
+            if (done.has(key)) return;
+            done.add(key);
+            if (instant) return;
+            g.querySelectorAll<SVGPathElement>("path.g-line:not(.dashed)").forEach((p) => stroke(P, p, 1.3, 160, 1100));
+            g.querySelectorAll<SVGElement>("path.g-line.dashed, path.g-markline, .g-dots").forEach((d) => fadeIn(P, d, 180));
+            el.querySelectorAll<SVGElement>(`svg .g-labels [data-for="${CSS.escape(key)}"]`).forEach((d) => fadeIn(P, d, 180));
+          });
         } else if (it.type === "icon" && !drawn.current.has(id)) {
           // The little object (or tile) pops in, then its name appears.
           drawn.current.add(id);
@@ -642,11 +722,15 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           const instantly = restored.current.has(id);
           const n = sceneSteps(it).reduce((s, st) => s + (Array.isArray(st.nodes) ? st.nodes.length : 0), 0) || 3;
           const [at] = instantly ? [performance.now()] : P.slot(700 + Math.min(12, n) * 130);
-          setTimeout(() => {
-            if (!host) return;
-            host.dataset.go = instantly ? "now" : "anim";
-            host.__iso?.start(instantly);
-          }, Math.max(0, at - performance.now()));
+          setTimeout(
+            () =>
+              whenPlaying(() => {
+                if (!host) return;
+                host.dataset.go = instantly ? "now" : "anim";
+                host.__iso?.start(instantly);
+              }),
+            Math.max(0, at - performance.now()),
+          );
         } else if (it.type === "model3d" && !started3d.current.has(id)) {
           started3d.current.add(id);
           drawn.current.add(id);
@@ -654,11 +738,15 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           const host = el.querySelector<HTMLDivElement & { __m3d?: Model3D }>(".m3d");
           const instantly = restored.current.has(id);
           const [at] = instantly ? [performance.now()] : P.slot(900 + (it.objects?.length ?? 0) * 140);
-          setTimeout(() => {
-            if (!host) return;
-            host.dataset.go = instantly ? "now" : "anim";
-            host.__m3d?.start(instantly);
-          }, Math.max(0, at - performance.now()));
+          setTimeout(
+            () =>
+              whenPlaying(() => {
+                if (!host) return;
+                host.dataset.go = instantly ? "now" : "anim";
+                host.__m3d?.start(instantly);
+              }),
+            Math.max(0, at - performance.now()),
+          );
         }
         // Then the words, at reading pace.
         if (!written.current.has(id)) {
@@ -667,7 +755,11 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           else if (it.type === "icon") {
             const name = el.querySelector<HTMLElement>(".icon-label");
             if (name) typeHtml(P, name, restored.current.has(id));
-          } else if (it.type !== "graph" || it.text) typeHtml(P, el, restored.current.has(id));
+          } else if (it.type === "graph") {
+            // Only the caption is written; the plot itself was drawn above.
+            const cap = el.querySelector<HTMLElement>(".graph-label");
+            if (cap) typeHtml(P, cap, restored.current.has(id));
+          } else typeHtml(P, el, restored.current.has(id));
           P.pause(90);
         }
         continue;
@@ -767,10 +859,14 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           drawn.current.add(id);
           const on = it.on === "all" ? null : it.on ?? null;
           const [at] = restored.current.has(id) ? [performance.now()] : P.slot(500);
-          setTimeout(() => {
-            host.__m3d?.focus(on);
-            host.__iso?.focus(on);
-          }, Math.max(0, at - performance.now()));
+          setTimeout(
+            () =>
+              whenPlaying(() => {
+                host.__m3d?.focus(on);
+                host.__iso?.focus(on);
+              }),
+            Math.max(0, at - performance.now()),
+          );
         }
         continue;
       }
@@ -962,15 +1058,85 @@ function askLabel(it: BoardItem): string {
   return it.text ?? it.icon ?? it.type;
 }
 
-function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: (it: BoardItem) => void }) {
+/** A clicked item's name in a question about it, and where it sits. */
+export function askName(it: BoardItem): string {
+  if (it.type === "code") return `this code: ${(it.text ?? "").split("\n")[0].slice(0, 60)}`;
+  return askLabel(it).slice(0, 80);
+}
+export const askWhere = (it: BoardItem, board = "the board") => (it.type === "model3d" || it.type === "scene" ? "the 3D scene" : board);
+
+/**
+ * A graph, drawn for real: titled axes with units and tick numbers, light
+ * gridlines and a zero line, every curve computed from its formula (or drawn
+ * through its points, as spikes for a spectrum or dots for samples) with its
+ * name at its end, and labelled reference lines. Built by ./plot.
+ */
+function drawPlot(s: SVGSVGElement, item: BoardItem) {
+  const m = buildPlot(item as GraphSpec);
+  s.replaceChildren();
+  s.setAttribute("width", String(m.W));
+  s.setAttribute("height", String(m.H));
+  s.setAttribute("viewBox", `0 0 ${m.W} ${m.H}`);
+  const { x0, y0, x1, y1 } = m.box;
+  const colour = (c: string, dflt: string) => STROKES[c] ?? (/^#[0-9a-f]{3,8}$/i.test(c) ? c : dflt);
+  const words = (parent: Element, text: string, x: number, y: number, anchor: string, cls: string, fill?: string) => {
+    const t = sv("text", { x, y, "text-anchor": anchor, class: cls, ...(fill ? { fill } : {}) }, parent);
+    t.textContent = text;
+    return t;
+  };
+  const grid = sv("g", { class: "g-grid" }, s);
+  for (const t of m.yTicks) if (Math.abs(t.at - y1) > 0.5) sv("path", { d: `M${x0} ${t.at}H${x1}`, stroke: RULE, "stroke-width": 1 }, grid);
+  if (m.zeroY !== null) sv("path", { d: `M${x0} ${m.zeroY}H${x1}`, stroke: "#a99c88", "stroke-width": 1.2, "stroke-dasharray": "5 4" }, grid);
+  sv("path", { d: `M${x0} ${y0 - 6}V${y1}H${x1 + 6}`, class: "g-axis", fill: "none", stroke: INK, "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round" }, s);
+  const ticks = sv("g", { class: "g-ticks" }, s);
+  for (const t of m.xTicks) {
+    sv("path", { d: `M${t.at} ${y1}v4`, stroke: INK, "stroke-width": 1.2 }, ticks);
+    words(ticks, t.label, t.at, y1 + 16, "middle", "g-tick");
+  }
+  for (const t of m.yTicks) {
+    sv("path", { d: `M${x0} ${t.at}h-4`, stroke: INK, "stroke-width": 1.2 }, ticks);
+    words(ticks, t.label, x0 - 7, t.at + 3.5, "end", "g-tick");
+  }
+  if (m.xTitle) words(ticks, m.xTitle, (x0 + x1) / 2, m.H - 5, "middle", "g-title");
+  if (m.yTitle) words(ticks, m.yTitle, 4, y0 - 11, "start", "g-title");
+  m.series.forEach((sr, k) => {
+    const col = colour(sr.color, STROKES.blue);
+    const g = sv("g", { class: "g-series", "data-key": `s:${sr.name || k}` }, s);
+    if (sr.d) {
+      const attrs: Record<string, string | number> = { d: sr.d, class: `g-line${sr.dashed ? " dashed" : ""}`, fill: "none", stroke: col, "stroke-width": sr.style === "stems" ? 2 : 2.4, "stroke-linecap": "round", "stroke-linejoin": "round" };
+      if (sr.dashed) attrs["stroke-dasharray"] = "6 5";
+      sv("path", attrs, g);
+    }
+    if (sr.dots.length) {
+      const dots = sv("g", { class: "g-dots" }, g);
+      for (const [x, y] of sr.dots) sv("circle", { cx: x, cy: y, r: sr.style === "line" ? 3 : 3.6, fill: sr.style === "stems" ? col : PAPER, stroke: col, "stroke-width": 1.8 }, dots);
+    }
+  });
+  m.marks.forEach((mk, k) => {
+    const col = colour(mk.color, STROKES.gray);
+    const g = sv("g", { class: "g-mark", "data-key": `m:${mk.label?.text ?? k}` }, s);
+    sv("path", { d: mk.d, class: "g-markline", stroke: col, "stroke-width": 1.4, "stroke-dasharray": "3 4", fill: "none" }, g);
+  });
+  // Every name on top of every curve, so no curve hides a label.
+  const names = sv("g", { class: "g-labels" }, s);
+  m.series.forEach((sr, k) => {
+    if (sr.label) words(names, sr.label.text, sr.label.x, sr.label.y, sr.label.anchor, "g-name", colour(sr.color, STROKES.blue)).setAttribute("data-for", `s:${sr.name || k}`);
+  });
+  m.marks.forEach((mk, k) => {
+    if (mk.label) words(names, mk.label.text, mk.label.x, mk.label.y, mk.label.anchor, "g-name", colour(mk.color, STROKES.gray)).setAttribute("data-for", `m:${mk.label.text ?? k}`);
+  });
+  if (m.errors.length && !m.series.length) words(s, `couldn't plot: ${m.errors[0]}`, (x0 + x1) / 2, (y0 + y1) / 2, "middle", "g-error");
+}
+
+function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: (it: BoardItem, at?: AskAt) => void }) {
   const graphRef = useRef<SVGSVGElement>(null);
   const seqRef = useRef<SVGSVGElement>(null);
   // Click a drawing to ask about it (but not when selecting words to drill into).
   const ask = onAsk
     ? {
-        onClick: () => {
+        onClick: (e: React.MouseEvent) => {
           if (window.getSelection()?.toString().trim()) return;
-          onAsk(item);
+          onAsk(item, { x: e.clientX, y: e.clientY });
         },
         title: `Ask Maven about "${askLabel(item).slice(0, 60)}"`,
       }
@@ -1027,35 +1193,7 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
   // Layout effect: the paths must exist before the canvas schedules them on the pen.
   useLayoutEffect(() => {
     if (item.type !== "graph" || !graphRef.current) return;
-    const s = graphRef.current;
-    s.replaceChildren();
-    const W = 220,
-      H = 130,
-      P = 16;
-    // soft axes, then the line through the real points (a smooth curve), with dots
-    sv("path", { d: `M${P} 6V${H - P}H${W - 6}`, class: "g-line", fill: "none", stroke: INK, "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round" }, s);
-    const pts = (item.points ?? []).filter((p) => Array.isArray(p) && p.length === 2 && p.every((v) => Number.isFinite(Number(v))));
-    if (pts.length >= 2) {
-      const xs = pts.map((p) => Number(p[0]));
-      const ys = pts.map((p) => Number(p[1]));
-      const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-      const sx = (x: number) => P + 6 + ((x - x0) / (x1 - x0 || 1)) * (W - P - 20);
-      const sy = (y: number) => H - P - 6 - ((y - y0) / (y1 - y0 || 1)) * (H - P - 20);
-      const q = xs.map((x, i) => [sx(x), sy(ys[i])] as [number, number]);
-      // Catmull-Rom through the points, as cubic Béziers
-      let d = `M${q[0][0]} ${q[0][1]}`;
-      for (let i = 0; i < q.length - 1; i++) {
-        const p0 = q[Math.max(0, i - 1)];
-        const p1 = q[i];
-        const p2 = q[i + 1];
-        const p3 = q[Math.min(q.length - 1, i + 2)];
-        d += `C${p1[0] + (p2[0] - p0[0]) / 6} ${p1[1] + (p2[1] - p0[1]) / 6} ${p2[0] - (p3[0] - p1[0]) / 6} ${p2[1] - (p3[1] - p1[1]) / 6} ${p2[0]} ${p2[1]}`;
-      }
-      const col = STROKES[item.color ?? "blue"] ?? STROKES.blue;
-      sv("path", { d, class: "g-line", fill: "none", stroke: col, "stroke-width": 2.6, "stroke-linecap": "round", "stroke-linejoin": "round" }, s);
-      const dots = sv("g", { class: "g-dots" }, s);
-      for (const [x, y] of q) sv("circle", { cx: x, cy: y, r: 3.6, fill: PAPER, stroke: col, "stroke-width": 2 }, dots);
-    }
+    drawPlot(graphRef.current, item);
   }, [item]);
 
   const ink = item.type === "write" && item.color && STROKES[item.color] ? { color: STROKES[item.color] } : {};
@@ -1139,7 +1277,7 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
   if (item.type === "graph") {
     return (
       <div ref={refFn} data-id={item.id} className="node graph">
-        <svg ref={graphRef} width={220} height={130} />
+        <svg ref={graphRef} width={PLOT_W} height={PLOT_H} />
         {item.text && <div className="graph-label">{item.text}</div>}
       </div>
     );
@@ -1218,7 +1356,7 @@ function sequenceGeometry(item: BoardItem) {
 
 // ---------------------------------------------------------------- 3D models
 
-function Model3DNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: (it: BoardItem) => void }) {
+function Model3DNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: (it: BoardItem, at?: AskAt) => void }) {
   const host = useRef<HTMLDivElement & { __m3d?: Model3D }>(null);
   const labels = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
@@ -1226,6 +1364,8 @@ function Model3DNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTML
   latest.current = item;
   const ask = useRef(onAsk);
   ask.current = onAsk;
+  // where the last press landed: the chat bubble opens there
+  const pressed = useRef<AskAt>({ x: 0, y: 0 });
   // Built once per scene; the same scene sent again with more parts is updated in place.
   useEffect(() => {
     let dead = false;
@@ -1234,7 +1374,7 @@ function Model3DNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTML
     const l = labels.current;
     if (!h || !l) return;
     void import("./model3d")
-      .then(({ mountModel }) => mountModel(h, l, latest.current, (label) => ask.current?.({ type: "model3d", text: label })))
+      .then(({ mountModel }) => mountModel(h, l, latest.current, (label) => ask.current?.({ type: "model3d", text: label, id: latest.current.id }, pressed.current)))
       .then((x) => {
         if (dead) return x.dispose();
         m = x;
@@ -1254,7 +1394,7 @@ function Model3DNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTML
   }, [item]);
   const big = (item.objects?.length ?? 0) > 5;
   return (
-    <div ref={refFn} data-id={item.id} className="node model3d">
+    <div ref={refFn} data-id={item.id} className="node model3d" onPointerDownCapture={(e) => (pressed.current = { x: e.clientX, y: e.clientY })}>
       <div className={`m3d${big ? " big" : ""}`} ref={host}>
         <div className="m3d-labels" ref={labels} />
         {failed && <div className="m3d-failed">3D isn't available here</div>}
@@ -1267,7 +1407,7 @@ function Model3DNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTML
 
 // ---------------------------------------------------------------- cozy isometric scenes
 
-function SceneNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: (it: BoardItem) => void }) {
+function SceneNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: (it: BoardItem, at?: AskAt) => void }) {
   const host = useRef<HTMLDivElement & { __iso?: SceneHandle }>(null);
   const ask = useRef(onAsk);
   ask.current = onAsk;
@@ -1297,7 +1437,7 @@ function SceneNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLEl
         icon: iconMarkup,
         ownSize: false,
         ...limRef.current,
-        onPick: (label) => ask.current?.({ type: "scene", text: label }),
+        onPick: (label, at) => ask.current?.({ type: "scene", text: label, id: item.id }, { x: at.x, y: at.y, part: at.id }),
       });
     } catch (e) {
       console.error("scene failed", e);
@@ -1317,7 +1457,7 @@ function SceneNode({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLEl
   return (
     <div ref={refFn} data-id={item.id} className="node scene">
       <div className="iso-host" ref={host} style={{ width: grown.current.w, height: grown.current.h }} />
-      <div className="m3d-hint">drag to turn · click a part to ask</div>
+      <div className="m3d-hint">drag to turn · pinch to zoom · click a part to ask</div>
     </div>
   );
 }

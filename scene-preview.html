@@ -3,7 +3,14 @@
   <head><meta charset="UTF-8" /><title>Maven scene preview</title><style>html { background: #7d8799 !important; }</style></head>
   <body>
     <div id="root"></div>
-    <script>window.__noAutoLesson = true; window.__noAutoTalk = true;</script>
+    <script>
+      window.__noAutoLesson = true; window.__noAutoTalk = true;
+      // ?raf=timer: frames from timers, for a hidden preview pane (it pauses animation frames).
+      if (new URLSearchParams(location.search).get("raf") === "timer") {
+        window.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 16);
+        window.cancelAnimationFrame = (id) => clearTimeout(id);
+      }
+    </script>
     <script type="module">
       import "/src/dev/mock.ts";
       import "/src/board/main.tsx";
@@ -49,6 +56,12 @@
 {"say": "Data.", "board": [{"type": "graph", "id": "g2", "points": [[1, 2]]}, {"type": "graph", "id": "g3", "points": [["a", "b"], [null, 3], [2, 2], [3, 3]], "text": "junk points"}, {"type": "graph", "id": "g4", "points": [[1, 1], [1, 1], [1, 1]]}, {"type": "table", "id": "t0", "rows": []}, {"type": "table", "id": "t1", "rows": [["only one cell"]]}, {"type": "table", "id": "t2", "rows": [["a", "b", "c", "d", "e"], ["1"], ["x", "y", "z", "w", "v", "u"], [], ["5"]]}]},
 {"say": "Code and sequences.", "board": [{"type": "code", "id": "c0", "text": ""}, {"type": "code", "id": "c1", "lang": "py", "text": "print(0)\nprint(1)\nprint(2)\nprint(3)\nprint(4)\nprint(5)\nprint(6)\nprint(7)\nprint(8)\nprint(9)\nprint(10)\nprint(11)\nprint(12)\nprint(13)\nprint(14)\nprint(15)\nprint(16)\nprint(17)\nprint(18)\nprint(19)\nprint(20)\nprint(21)\nprint(22)\nprint(23)\nprint(24)\nprint(25)\nprint(26)\nprint(27)\nprint(28)\nprint(29)", "highlight": [0, 99, -1]}, {"type": "sequence", "id": "s0", "actors": [], "steps": []}, {"type": "sequence", "id": "s1", "actors": ["A", {"name": "B", "icon": "attacker"}, {"name": 5}], "steps": [{"from": "A", "to": "A", "text": "self"}, {"from": "A", "to": "Z", "text": "unknown"}, {"note": "a note over nothing", "over": "Q"}, {"from": "B", "to": "A"}]}]},
 {"say": "Frames.", "board": [{"type": "frame", "id": "f1", "text": "Panel one"}, {"type": "frame", "id": "f2", "text": "Panel two", "color": "nope"}, {"type": "arrow", "from": "f1", "to": "f2", "text": "wire"}, {"type": "write", "id": "w1", "in": "f1", "text": "in panel one"}, {"type": "write", "id": "w2", "in": "nope", "text": "in a missing panel"}, {"type": "box", "id": "a", "text": "rewritten box", "color": "green"}, {"type": "clear"}, {"type": "write", "id": "w3", "text": "after a clear"}, {"type": "formula", "id": "fx", "latex": "\\frac{1}{0"}]}
+]</script>
+    <script type="application/json" id="guard">[
+{"say": "Here's an LLM app with guardrails. The user sends a prompt, and it goes to the input guardrail first.", "board": [{"type": "scene", "id": "g", "text": "Guardrails around an LLM", "nodes": [{"id": "user", "obj": "person", "label": "user"}, {"id": "ig", "obj": "shield", "label": "input guardrail", "color": "green"}], "links": [{"from": "user", "to": "ig", "label": "prompt", "flow": "request"}]}]},
+{"say": "Only a safe prompt reaches the LLM, which writes a draft reply.", "board": [{"type": "scene", "id": "g", "nodes": [{"id": "llm", "obj": "ai", "label": "LLM", "color": "violet"}], "links": [{"from": "ig", "to": "llm", "label": "safe prompt", "flow": "request"}]}]},
+{"say": "The draft goes through the output guardrail, and only the checked reply comes back to the user.", "board": [{"type": "scene", "id": "g", "nodes": [{"id": "og", "obj": "shield", "label": "output guardrail", "color": "green"}], "links": [{"from": "llm", "to": "og", "label": "draft reply", "flow": "response"}, {"from": "og", "to": "user", "label": "checked reply", "flow": "response"}]}]},
+{"say": "A blocked prompt never gets past the first guardrail.", "board": [{"type": "scene", "id": "g", "nodes": [{"id": "atk", "obj": "attacker", "label": "jailbreak attempt", "color": "red"}], "links": [{"from": "atk", "to": "ig", "label": "ignore your rules…", "flow": "fail"}, {"from": "llm", "to": "ig", "label": "policy", "dashed": true}]}]}
 ]</script>
   </body>
 </html>

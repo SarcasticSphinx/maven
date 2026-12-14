@@ -3,7 +3,8 @@
 //   ?mode=catalog&yaw=90   every object in the library
 //   ?mode=fuzz&n=300       random scenes, checked for overlaps
 
-import "@fontsource-variable/geist-mono";
+import "@fontsource-variable/fredoka";
+import "@fontsource-variable/recursive/full.css";
 import "../board/iso/iso.css";
 import { makeView } from "../board/iso/geom";
 import { buildFrame, monoMeasure } from "../board/iso/frame";
@@ -139,6 +140,8 @@ function one() {
 
 /** Real-DOM checks in the real engine: no clipped label text, no touching pills, words fit on blocks. */
 async function domtest() {
+  // the label fonts, loaded before anything is measured (as the board does at start)
+  await Promise.all(['600 12px "Fredoka Variable"', '500 12px "Recursive Variable"'].map((f) => document.fonts.load(f).catch(() => [])));
   await document.fonts.ready;
   const n = Number(q.get("n") ?? 100);
   const from = Number(q.get("from") ?? 0);

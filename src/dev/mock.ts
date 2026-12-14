@@ -18,16 +18,45 @@ const settings = {
 
 let speechQueue: string[] = [];
 let speaking = false;
-function pump() {
-  if (speaking || !speechQueue.length) return;
-  speaking = true;
-  const uid = speechQueue.shift()!;
-  emit("native", { event: "speech_start", uid });
-  setTimeout(() => {
-    emit("native", { event: "speech_end", uid });
+// Fake speech that pauses and resumes like the real voice (?speech=4000 sets how long a step talks).
+const SPEECH_MS = Number(new URLSearchParams(location.search).get("speech") ?? 1400);
+// How long a question about a clicked part takes to start answering (?answer=3000).
+const ANSWER_MS = Number(new URLSearchParams(location.search).get("answer") ?? 50);
+let speechTimer: ReturnType<typeof setTimeout> | 0 = 0;
+let speechUid = "";
+let speechEndsAt = 0;
+let speechLeft = 0;
+let speechPaused = false;
+function endIn(ms: number) {
+  speechEndsAt = performance.now() + ms;
+  speechTimer = setTimeout(() => {
+    speechTimer = 0;
+    emit("native", { event: "speech_end", uid: speechUid });
     speaking = false;
     pump();
-  }, 1400);
+  }, ms);
+}
+function pump() {
+  if (speaking || speechPaused || !speechQueue.length) return;
+  speaking = true;
+  speechUid = speechQueue.shift()!;
+  emit("native", { event: "speech_start", uid: speechUid });
+  endIn(SPEECH_MS);
+}
+function pauseSpeech() {
+  if (speechPaused) return;
+  speechPaused = true;
+  if (speechTimer) {
+    clearTimeout(speechTimer);
+    speechTimer = 0;
+    speechLeft = Math.max(0, speechEndsAt - performance.now());
+  } else speechLeft = -1;
+}
+function resumeSpeech() {
+  if (!speechPaused) return;
+  speechPaused = false;
+  if (speaking && speechLeft >= 0) endIn(speechLeft);
+  else pump();
 }
 
 (window as any).__mavenEmitEvent = emit;
@@ -71,6 +100,8 @@ function pump() {
     if (cmd === "native_call") {
       if (args.cmd === "speak") { speechQueue.push(args.args.uid); pump(); }
       if (args.cmd === "stopSpeech") { speechQueue = []; }
+      if (args.cmd === "pauseSpeech") pauseSpeech();
+      if (args.cmd === "resumeSpeech") resumeSpeech();
       if (args.cmd === "listen" && !(window as any).__noAutoTalk) {
         // Pretend the learner asks a follow-up out loud.
         const said = ["why", "why is the", "why is the token", "why is the token secret?"];
@@ -105,7 +136,7 @@ function pump() {
           ];
           steps.forEach((step, index) => setTimeout(() => emit("lesson:step", { id, index, step }), 150 + index * 150));
           setTimeout(() => emit("lesson:done", { id, cost: 0.001, spend: 0.21, cap: 3 }), 600);
-        }, 50);
+        }, ANSWER_MS);
         return id;
       }
       setTimeout(play, 50);

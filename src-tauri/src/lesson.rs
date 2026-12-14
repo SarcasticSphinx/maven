@@ -309,11 +309,24 @@ fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
     s
 }
 
+/// The live prompt file, or, when MAVEN_PROMPT_DIR is set (evals and live
+/// tests only), a candidate prompt's copy of it, so a new prompt can be
+/// measured before the learner's live one changes.
+fn prompt_text(live: &str, name: &str) -> String {
+    if let Some(dir) = std::env::var("MAVEN_PROMPT_DIR").ok().filter(|d| !d.trim().is_empty()) {
+        match std::fs::read_to_string(std::path::Path::new(&dir).join(name)) {
+            Ok(t) if !t.trim().is_empty() => return t,
+            _ => eprintln!("[maven] MAVEN_PROMPT_DIR has no {name}; using the live one"),
+        }
+    }
+    store::read(live)
+}
+
 pub fn system_parts() -> Vec<llm::Part> {
     let me = store::read("me.md");
     let me = if me.trim().is_empty() { store::sample_profile().to_string() } else { me };
     // Your own scene objects are named after the core prompt (the list only changes when you add one, so caching holds).
-    let mut core = store::read("prompts/core.txt");
+    let mut core = prompt_text("prompts/core.txt", "core.txt");
     let own: Vec<String> = store::objects().keys().map(|k| k.to_lowercase()).collect();
     if !own.is_empty() {
         core.push_str(&format!("\nYOUR OWN SCENE OBJECTS (use these names in \"obj\" too): {}\n", own.join(", ")));
@@ -321,7 +334,7 @@ pub fn system_parts() -> Vec<llm::Part> {
     vec![
         part(core, false),
         part(format!("LEARNER PROFILE (me.md)\n{me}"), false),
-        part(format!("EXAMPLES OF LESSONS THIS LEARNER LOVED (match tone and length)\n{}", store::read("examples.md")), true),
+        part(format!("EXAMPLES OF LESSONS THIS LEARNER LOVED (match tone and length)\n{}", prompt_text("examples.md", "examples.md")), true),
     ]
 }
 
@@ -440,8 +453,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
         }
     };
     let cfg = store::load_models();
-    // Lessons were being cut off mid-step at the old limits (a quick lesson with
-    // board + screen marks needs ~1.5-2k tokens), so never go below these floors.
+    // Generous floors: hidden thinking shares this limit with the lesson itself.
     let max_tokens = max_tokens_for(&cfg, &mode);
 
     // What is visible on screen right now (OCR), so screen marks quote only
@@ -520,6 +532,8 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     // The harness: the plan line says how much to draw (and the lesson is held
     // to it); a clarifying question before any teaching stops the lesson there.
     let mut gate = Gate::new(&mode);
+    // Everything before this (the screen read) is waiting the model never sees.
+    let sent_ms = started.elapsed().as_millis() as u64;
     let result = llm::stream_until(&cfg, &route.model, &route.api_key, &req, |t| {
         raw.push_str(t);
         for obj in scanner.push(t) {
@@ -569,7 +583,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
             usage.complete_estimate(&req, &raw);
             let free = state.settings.read().gemini_free_tier;
             let c = llm::cost(&route.model, &usage, free);
-            store::log_usage(&store::UsageRow {
+            let mut row = store::UsageRow {
                 ts: chrono::Utc::now().to_rfc3339(),
                 mode: mode.clone(),
                 model: route.key_name.clone(),
@@ -580,7 +594,10 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
                 cost: c,
                 ttft_ms: ttft.unwrap_or(0) as u64,
                 total_ms: total,
-            });
+                ..Default::default()
+            };
+            usage.timing_into(sent_ms, &mut row);
+            store::log_usage(&row);
             let clarify = asked.as_ref().map(|c| {
                 let mut v = harness::clarify_json(c);
                 v["retry"] = retry.clone();
@@ -607,13 +624,15 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     maybe_summarize(app.clone(), session.doc_key.clone(), session.earlier.clone());
 }
 
-/// Room for a lesson's answer. Lessons were being cut off mid-step at the old
-/// limits, so never go below these floors (richer boards need room).
+/// Room for a lesson's answer. The model's hidden thinking counts against this
+/// limit too (0-2,600 tokens measured on one lesson), and a long think used to
+/// cut lessons off after a few steps. The model never sees the limit, so a
+/// lesson that fits is unchanged, and only tokens actually written are paid for.
 pub fn max_tokens_for(cfg: &store::ModelsConfig, mode: &str) -> u32 {
     let floor = match mode {
-        "quick" | "ask" => 3600,
-        "question" => 2800,
-        "deeper" | "expert" | "visualize" => 6000,
+        "quick" | "ask" => 8000,
+        "question" => 6000,
+        "deeper" | "expert" | "visualize" => 12000,
         _ => 800,
     };
     (*cfg.max_tokens.get(mode).unwrap_or(&500)).max(floor)
@@ -735,6 +754,7 @@ pub async fn utility(state: &AppState, mode: &str, system: &str, user: &str) -> 
         cost: llm::cost(&route.model, &usage, free),
         ttft_ms: 0,
         total_ms: started.elapsed().as_millis() as u64,
+        ..Default::default()
     });
     Ok(out)
 }
