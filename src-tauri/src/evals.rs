@@ -382,6 +382,8 @@ fn checks(c: &EvalCase, p: &Parsed, lesson: &Value, cfg: &ModelsConfig) -> Value
             "plot" => !graphs.is_empty(),
             "scene" => kinds.contains_key("scene"),
             "diagram" | "any" => !items.is_empty(),
+            // the CS and maths widgets: that kind of item must be on the board
+            "structure" | "derive" | "geometry" | "transform" | "plot3d" => kinds.contains_key(c.visual.as_str()),
             _ => true,
         };
     let last = p.steps.last().and_then(|s| s["say"].as_str()).unwrap_or("");

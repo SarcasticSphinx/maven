@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Maven's lesson eval set: questions across fields (mostly engineering), each with the page on screen, what the learner selected or said, how many parts the question has, whether asking first is acceptable, the kind of visual a strong lesson needs, and a checklist of what a full answer must show. Run with: maven --eval evals/lessons.json <out-dir> (see src-tauri/src/evals.rs).",
+  "note": "Maven's lesson eval set: questions across fields (engineering, sciences, and every area of computer science and maths), each with the page on screen, what the learner selected or said, how many parts the question has, whether asking first is acceptable, the kind of visual a strong lesson needs, and a checklist of what a full answer must show. Run with: maven --eval evals/lessons.json <out-dir> (see src-tauri/src/evals.rs).",
   "cases": [
     {
       "id": "ee-rc-charge", "group": "engineering", "field": "electrical", "pattern": "quantity over time",
@@ -481,6 +481,149 @@
       "selection": "", "said": "how does this work",
       "parts": 1, "ask_ok": true, "visual": "none",
       "must": ["Asks which of the two topics they mean, or states which one it is explaining and why"]
+    },
+    {
+      "id": "cs-binary-search", "group": "computing", "field": "algorithms", "pattern": "algorithm trace",
+      "mode": "ask", "app": "Google Chrome", "title": "Searching",
+      "page": "Binary search repeatedly halves a sorted array by comparing the target with the middle element.",
+      "selection": "", "said": "how does binary search work and why is it log n",
+      "parts": 2, "ask_ok": false, "visual": "structure",
+      "must": [
+        "A trace on a real sorted array with lo, mid and hi moving each step",
+        "Why it is correct: the target always stays between lo and hi",
+        "O(log n) because each comparison halves the range (about 20 looks for a million items)",
+        "Requires sorted input"
+      ]
+    },
+    {
+      "id": "cs-quicksort", "group": "computing", "field": "algorithms", "pattern": "algorithm trace",
+      "mode": "ask", "app": "Google Chrome", "title": "Sorting",
+      "page": "Quicksort picks a pivot, partitions the array into smaller and larger elements, then sorts each part recursively.",
+      "selection": "", "said": "explain quicksort with an example and its time complexity",
+      "parts": 2, "ask_ok": false, "visual": "structure",
+      "must": [
+        "Partition traced on a concrete small array around a named pivot",
+        "Recursion on each side until single elements",
+        "Average O(n log n), worst O(n^2) on bad pivots (e.g. sorted input with first-element pivot)",
+        "In-place, not stable"
+      ]
+    },
+    {
+      "id": "cs-dijkstra", "group": "computing", "field": "graphs", "pattern": "algorithm trace",
+      "mode": "ask", "app": "Google Chrome", "title": "Shortest paths",
+      "page": "Dijkstra's algorithm finds shortest paths from a source in a graph with non-negative edge weights.",
+      "selection": "", "said": "how does dijkstra find the shortest path",
+      "parts": 1, "ask_ok": false, "visual": "structure",
+      "must": [
+        "A weighted graph with distances updated step by step from the source",
+        "Always settles the unvisited node with the smallest tentative distance (priority queue)",
+        "Relaxation: dist[v] = min(dist[v], dist[u] + w)",
+        "Fails with negative edge weights; O((V+E) log V) with a heap"
+      ]
+    },
+    {
+      "id": "cs-dfa", "group": "computing", "field": "theory of computation", "pattern": "state machine",
+      "mode": "ask", "app": "Google Chrome", "title": "Automata",
+      "page": "A deterministic finite automaton reads its input one symbol at a time, moving between states; it accepts if it ends in an accepting state.",
+      "selection": "", "said": "how does a DFA accept a string, show me one for binary numbers divisible by 3",
+      "parts": 1, "ask_ok": false, "visual": "structure",
+      "must": [
+        "States as remainders 0, 1, 2 with start and accepting state r0",
+        "Transitions: new remainder = (2r + bit) mod 3",
+        "A run traced on a real input (e.g. 110 = 6 ends in r0, accepted)",
+        "Exactly one transition per state and symbol"
+      ]
+    },
+    {
+      "id": "cs-big-o", "group": "computing", "field": "algorithms", "pattern": "comparison",
+      "mode": "ask", "app": "Google Chrome", "title": "Complexity",
+      "page": "Big-O notation describes how running time grows with input size, ignoring constant factors.",
+      "selection": "", "said": "what does big O notation actually mean",
+      "parts": 1, "ask_ok": false, "visual": "plot",
+      "must": [
+        "Upper bound on growth as n gets large, constants and lower terms dropped",
+        "Concrete comparison of O(1), O(log n), O(n), O(n log n), O(n^2) at real n",
+        "A plot of the growth curves on one graph with labelled axes",
+        "Example: 3n^2 + 5n + 2 is O(n^2)"
+      ]
+    },
+    {
+      "id": "m-quadratic", "group": "math", "field": "algebra", "pattern": "worked derivation",
+      "mode": "ask", "app": "Google Chrome", "title": "Quadratics",
+      "page": "The quadratic formula gives the roots of ax^2 + bx + c = 0.",
+      "selection": "", "said": "where does the quadratic formula come from",
+      "parts": 1, "ask_ok": false, "visual": "derive",
+      "must": [
+        "Completing the square, each step with its reason",
+        "Final formula x = (-b ± sqrt(b^2 - 4ac)) / 2a boxed",
+        "A worked example with real numbers checked by substitution",
+        "The discriminant decides two, one or no real roots"
+      ]
+    },
+    {
+      "id": "m-pythagoras", "group": "math", "field": "geometry", "pattern": "construction",
+      "mode": "ask", "app": "Google Chrome", "title": "Geometry",
+      "page": "In a right triangle, the square of the hypotenuse equals the sum of the squares of the other two sides.",
+      "selection": "", "said": "why is the pythagorean theorem true",
+      "parts": 1, "ask_ok": false, "visual": "geometry",
+      "must": [
+        "A right triangle drawn to scale with the right angle marked",
+        "A real example (3, 4, 5) checked: 9 + 16 = 25",
+        "A proof (e.g. rearranging four copies in a square, or similar triangles) step by step",
+        "Only holds for right triangles"
+      ]
+    },
+    {
+      "id": "m-eigen", "group": "math", "field": "linear algebra", "pattern": "transformation",
+      "mode": "ask", "app": "Google Chrome", "title": "Eigenvectors",
+      "page": "An eigenvector of A is a nonzero vector v with Av = lambda v.",
+      "selection": "", "said": "what are eigenvectors intuitively",
+      "parts": 1, "ask_ok": false, "visual": "transform",
+      "must": [
+        "A matrix shown transforming the plane",
+        "Eigenvectors stay on their own line, only stretched by lambda",
+        "A worked 2x2 example with real eigenvalues checked (e.g. [[2,1],[1,2]] gives 3 and 1)",
+        "Characteristic equation det(A - lambda I) = 0"
+      ]
+    },
+    {
+      "id": "m-gradient", "group": "math", "field": "multivariable calculus", "pattern": "3d surface",
+      "mode": "ask", "app": "Google Chrome", "title": "Partial derivatives",
+      "page": "The gradient of f(x, y) points in the direction of steepest ascent.",
+      "selection": "", "said": "what is the gradient of a function of two variables",
+      "parts": 1, "ask_ok": false, "visual": "plot3d",
+      "must": [
+        "A surface z = f(x, y) with the gradient vector drawn at a point",
+        "Gradient = (df/dx, df/dy) computed for a concrete function at a concrete point",
+        "Points uphill steepest; its length is the steepest slope; perpendicular to level curves",
+        "Zero gradient at maxima, minima and saddle points"
+      ]
+    },
+    {
+      "id": "m-irrational", "group": "math", "field": "proof", "pattern": "proof",
+      "mode": "ask", "app": "Google Chrome", "title": "Number theory",
+      "page": "A rational number can be written as p/q with integers p and q, q nonzero.",
+      "selection": "", "said": "prove root 2 is irrational",
+      "parts": 1, "ask_ok": false, "visual": "derive",
+      "must": [
+        "Proof by contradiction stated up front",
+        "Assume sqrt(2) = p/q in lowest terms, so p^2 = 2q^2",
+        "p even, then q even, contradicting lowest terms",
+        "Conclusion boxed"
+      ]
+    },
+    {
+      "id": "m-bayes", "group": "math", "field": "probability", "pattern": "worked example",
+      "mode": "ask", "app": "Google Chrome", "title": "Conditional probability",
+      "page": "Bayes' theorem relates P(A|B) to P(B|A).",
+      "selection": "", "said": "explain bayes theorem with the medical test example, for a beginner",
+      "parts": 1, "ask_ok": false, "visual": "any",
+      "must": [
+        "A concrete test: 1% prevalence, 99% sensitivity, 95% specificity (or similar real numbers)",
+        "Natural-frequency count (e.g. out of 10,000 people) worked fully",
+        "P(disease | positive) is surprisingly low (about 17% with those numbers) and why",
+        "Bayes' formula stated after the example, in words a beginner understands"
+      ]
     }
   ]
 }

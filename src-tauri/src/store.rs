@@ -39,6 +39,7 @@ pub fn ensure() -> Result<()> {
             fs::write(p, body)?;
         }
     }
+    refresh_core_prompt(include_str!("../defaults/core.txt"))?;
     for name in ["knowledge.jsonl", "usage.jsonl"] {
         let p = path(name);
         if !p.exists() {
@@ -65,6 +66,46 @@ pub fn ensure() -> Result<()> {
         fs::write(tts, body)?;
     }
     prune_usage();
+    Ok(())
+}
+
+/// FNV-1a: a stable fingerprint of a prompt file (std's hasher may change between Rust versions).
+fn fingerprint(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Keep ~/Maven/prompts/core.txt in step with the app's own prompt unless
+/// you've edited it. `.core.seed` remembers which default was last written:
+/// an untouched copy is replaced by a newer default; an edited one is kept.
+/// A copy from before this marker existed is saved as core.before-update.txt
+/// and replaced once, so older installs get the new prompt.
+fn refresh_core_prompt(default: &str) -> Result<()> {
+    let live = path("prompts/core.txt");
+    let seed = path("prompts/.core.seed");
+    let want = fingerprint(default);
+    let current = fs::read_to_string(&live).unwrap_or_default();
+    let marked = fs::read_to_string(&seed).ok().map(|s| s.trim().to_string());
+    let replace = match &marked {
+        Some(m) if *m == want => false,                      // already this default
+        Some(m) => fingerprint(&current) == *m,              // untouched older default: update
+        None => {
+            if !current.is_empty() && current != default {
+                fs::write(path("prompts/core.before-update.txt"), &current)?;
+            }
+            true
+        }
+    };
+    if replace {
+        fs::write(&live, default)?;
+    }
+    if replace || marked.is_none() {
+        fs::write(&seed, &want)?;
+    }
     Ok(())
 }
 
