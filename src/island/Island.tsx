@@ -33,6 +33,7 @@ import { AnimatePresence, motion, type Transition } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, on, type ModelsConfig, type Settings, type Voice } from "../lib/api";
 import { Mark as LoopMark } from "../lib/Mark";
+import { Globe } from "./Globe";
 
 type Notch = { has_notch: boolean; width: number; height: number };
 export type BoardState = {
@@ -59,6 +60,11 @@ const OPEN_W = 640;
 const EAR = 46;
 const ACTIVITY_W = 460;
 const ACTIVITY_H = 66;
+// Listening: a taller activity with the globe hanging under the notch.
+const LISTEN_H = 96;
+const GLOBE = 104;
+// The globe drops out from behind the notch with a little overshoot.
+const POP: Transition = { type: "spring", stiffness: 260, damping: 15, mass: 0.8 };
 
 const segment = {
   hidden: { opacity: 0, y: -14, scale: 0.9, filter: "blur(8px)" },
@@ -115,7 +121,12 @@ export function Island() {
   // Long sentences get more lines rather than being cut off (about 52 characters a line).
   const longText = activity ? activity.notice || (!activity.listening && activity.speaking ? activity.caption : "") || "" : "";
   const lines = longText ? Math.min(4, Math.max(1, Math.ceil(longText.length / 52))) : 0;
-  const height = open ? Math.max(notch.height + 8, panelH) : activity ? notch.height + (lines ? 30 + lines * 18 : ACTIVITY_H) : notch.height;
+  const listening = activity && !activity.notice ? activity.listening ?? null : null;
+  const height = open
+    ? Math.max(notch.height + 8, panelH)
+    : activity
+      ? notch.height + (lines ? 30 + lines * 18 : listening ? LISTEN_H : ACTIVITY_H)
+      : notch.height;
   useEffect(() => void api.islandPanel(OPEN_W, Math.max(panelH, 120)).catch(() => {}), [panelH]);
   useEffect(() => void api.islandClosed(closedW).catch(() => {}), [closedW]);
 
@@ -141,6 +152,26 @@ export function Island() {
       >
         <span className="shoulder left" />
         <span className="shoulder right" />
+
+        {/* Listening: a 3D globe in Maven's colours drops out from behind the
+            notch and ripples with your voice. Clipped to the island's shape. */}
+        <div className="globe-clip">
+          <AnimatePresence>
+            {listening && (
+              <motion.div
+                key="globe"
+                className="globe"
+                style={{ top: notch.height + (LISTEN_H - GLOBE) / 2 - 4, marginLeft: -GLOBE / 2 }}
+                initial={{ y: -(notch.height + GLOBE), scale: 0.3, opacity: 0.4 }}
+                animate={{ y: 0, scale: 1, opacity: 1, transition: POP }}
+                exit={{ y: -(notch.height + GLOBE), scale: 0.3, opacity: 0, transition: { duration: 0.28, ease: [0.5, 0, 0.75, 0] } }}
+              >
+                <div className="globe-glow" style={{ transform: `scale(${1 + Math.min(1, listening.level) * 0.35})` }} />
+                <Globe level={listening.level} heard={!!listening.text} size={GLOBE} />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
 
         {/* Live activity: Maven listening / thinking / speaking, board hidden */}
         <AnimatePresence>
@@ -413,7 +444,7 @@ function Activity({ live }: { live: BoardState }) {
     );
   }
   const l = live.listening;
-  if (l) return <RetroListen level={l.level} heard={!!l.text} hold={!!l.hold} greeting={!!live.greeting} />;
+  if (l) return <ListenRow heard={!!l.text} hold={!!l.hold} greeting={!!live.greeting} />;
   const mode = live.speaking && !live.paused ? "speak" : live.paused ? "paused" : "think";
   const main =
     mode === "speak" || mode === "paused"
@@ -449,119 +480,30 @@ function Activity({ live }: { live: BoardState }) {
 }
 
 /**
- * Listening, retro style: a phosphor oscilloscope whose trace swings with your
- * voice, an LED level meter with peak hold, and a blinking REC lamp. Your words
- * are never shown, only that Maven is hearing you.
+ * The words either side of the listening globe (the globe itself is drawn by
+ * the island so it can drop out from behind the notch). What you say is never
+ * shown, only that Maven is hearing you.
  */
-function RetroListen({ level, heard, hold, greeting }: { level: number; heard: boolean; hold: boolean; greeting: boolean }) {
-  const scope = useRef<HTMLCanvasElement>(null);
-  const target = useRef(level);
-  target.current = level;
-  const [meter, setMeter] = useState({ lit: 0, peak: 0 });
-  useEffect(() => {
-    const c = scope.current;
-    const ctx = c?.getContext("2d");
-    if (!c || !ctx) return;
-    const dpr = window.devicePixelRatio || 1;
-    let W = 0;
-    let H = 0;
-    const size = () => {
-      W = c.clientWidth;
-      H = c.clientHeight;
-      c.width = Math.round(W * dpr);
-      c.height = Math.round(H * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    size();
-    const ro = new ResizeObserver(size);
-    ro.observe(c);
-    let raf = 0;
-    let amp = 0;
-    let phase = 0;
-    let peak = 0;
-    let peakAt = 0;
-    let last = performance.now();
-    let lastLit = -1;
-    let lastPeak = -1;
-    const SEG = 12;
-    const frame = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      if (W < 8 || H < 8) {
-        raf = requestAnimationFrame(frame);
-        return;
-      }
-      // quick attack, slow release, like a real needle
-      const want = Math.min(1, Math.max(0, target.current));
-      amp += (want - amp) * (want > amp ? 0.45 : 0.08);
-      phase += dt * (5 + amp * 14);
-      // fade the old trace instead of clearing: phosphor afterglow
-      ctx.globalCompositeOperation = "source-over";
-      ctx.fillStyle = "rgba(10, 8, 4, 0.32)";
-      ctx.fillRect(0, 0, W, H);
-      ctx.strokeStyle = "rgba(255, 179, 64, 0.10)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let k = 0; k <= 8; k++) (ctx.moveTo((W * k) / 8, 0), ctx.lineTo((W * k) / 8, H));
-      ctx.moveTo(0, H / 2);
-      ctx.lineTo(W, H / 2);
-      ctx.stroke();
-      const a = 1.2 + amp * (H / 2 - 3);
-      ctx.beginPath();
-      for (let x = 0; x <= W; x += 2) {
-        const u = x / W;
-        const env = Math.sin(Math.PI * u); // pinned at both ends
-        const y = H / 2 + env * a * (0.62 * Math.sin(u * 19 + phase) + 0.28 * Math.sin(u * 41 - phase * 1.7) + 0.1 * Math.sin(u * 83 + phase * 2.9));
-        if (x === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = "#ffb340";
-      ctx.lineWidth = 1.6;
-      ctx.shadowColor = "#ff9d1a";
-      ctx.shadowBlur = 6 + amp * 10;
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-      const lit = Math.round(amp * SEG);
-      if (lit >= peak) (peak = lit, peakAt = now);
-      else if (now - peakAt > 700) peak = Math.max(lit, peak - 1), (peakAt = now - 600);
-      if (lit !== lastLit || peak !== lastPeak) {
-        lastLit = lit;
-        lastPeak = peak;
-        setMeter({ lit, peak });
-      }
-      raf = requestAnimationFrame(frame);
-    };
-    raf = requestAnimationFrame(frame);
-    return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect();
-    };
-  }, []);
-  const status = heard ? "HEARING YOU" : greeting ? "READY" : "LISTENING";
+function ListenRow({ heard, hold, greeting }: { heard: boolean; hold: boolean; greeting: boolean }) {
+  const status = heard ? "Hearing you" : greeting ? "Hi there" : "Listening";
   const sub = hold ? "let go to send" : heard ? "pause to send" : greeting ? "ask, or circle a thing" : "anything else? ask";
   return (
-    <div className="retro">
-      <div className="retro-left">
-        <div className="retro-top">
-          <span className="rec">
-            <i />
-            REC
-          </span>
-          <AnimatePresence mode="popLayout" initial={false}>
-            <motion.b key={status} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.16 }}>
-              {status}
-            </motion.b>
-          </AnimatePresence>
-        </div>
-        <small>{sub}</small>
+    <div className="listen">
+      <div className="listen-side">
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.b key={status} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.18 }}>
+            {status}
+          </motion.b>
+        </AnimatePresence>
+        <small>Maven</small>
       </div>
-      <div className="crt">
-        <canvas ref={scope} />
-      </div>
-      <div className="vu" aria-hidden>
-        {Array.from({ length: 12 }, (_, k) => (
-          <i key={k} className={`${k < meter.lit ? "on" : ""} ${k === meter.peak - 1 ? "peak" : ""} ${k >= 10 ? "hot" : k >= 7 ? "warm" : ""}`} />
-        ))}
+      <div className="listen-gap" style={{ width: GLOBE + 8 }} />
+      <div className="listen-side right">
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.small key={sub} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.18 }}>
+            {sub}
+          </motion.small>
+        </AnimatePresence>
       </div>
     </div>
   );
