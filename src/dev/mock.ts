@@ -92,6 +92,8 @@ function resumeSpeech() {
       "or-flash-lite": { provider: "openrouter", id: "z", label: "Gemini 2.5 Flash-Lite (OpenRouter)", input: 0.1, output: 0.4 } } };
     if (cmd === "save_settings") { Object.assign(settings, args.settings); emit("settings:changed", { ...settings }); return null; }
     if (cmd === "grow_board") {
+      // The visual check (scripts/visual-check.mjs) grows the real browser window, like the app does.
+      if ((window as any).__onGrowBoard) return (window as any).__onGrowBoard(args.width, args.height);
       const f = document.querySelector<HTMLElement>(".board-frame");
       if (f) { f.style.width = `${Math.min(innerWidth - 120, Math.max(f.offsetWidth, args.width))}px`; f.style.height = `${Math.min(innerHeight - 100, Math.max(f.offsetHeight, args.height))}px`; }
       return null;

@@ -5,3 +5,4 @@ src-tauri/gen/
 src-tauri/binaries/
 .DS_Store
 .maven-backup-*
+.visual-check/
