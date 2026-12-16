@@ -140,7 +140,8 @@ export function Island() {
   return (
     <div className="stage">
       {/* Listening: a soft orb slides out from behind the notch and floats
-          under it on the screen itself, rippling with your voice. */}
+          under it on the screen itself, rippling with your voice. No words:
+          if you say nothing, Maven asks out loud what you'd like to know. */}
       <AnimatePresence>
         {listening && (
           <motion.div
@@ -152,11 +153,6 @@ export function Island() {
             exit={{ y: -GLOBE, scale: 0.4, opacity: 0, transition: { duration: 0.26, ease: [0.5, 0, 0.75, 0] } }}
           >
             <Globe level={listening.level} heard={!!listening.text} size={GLOBE} />
-            <AnimatePresence mode="popLayout" initial={false}>
-              <motion.small key={listenHint(listening, !!live?.greeting)} className="globe-hint" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
-                {listenHint(listening, !!live?.greeting)}
-              </motion.small>
-            </AnimatePresence>
           </motion.div>
         )}
       </AnimatePresence>
@@ -478,11 +474,6 @@ function Activity({ live }: { live: BoardState }) {
       </div>
     </div>
   );
-}
-
-/** The one plain line under the listening orb. What you say is never shown. */
-function listenHint(l: { text: string; hold?: boolean }, greeting: boolean) {
-  return l.hold ? "let go to send" : l.text ? "pause to send" : greeting ? "ask, or circle a thing" : "listening";
 }
 
 function StatusLine({ live }: { live: BoardState | null }) {

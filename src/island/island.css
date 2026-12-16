@@ -97,7 +97,5 @@ body { font-family: "Geist Variable", -apple-system, system-ui, sans-serif; -web
 .act-txt b.two { white-space: normal; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; font-size: 13px; line-height: 1.35; font-weight: 500; }
 
 /* Listening: a soft orb floating under the notch, straight on the screen */
-.globe { position: absolute; left: 50%; display: flex; flex-direction: column; align-items: center; pointer-events: none; will-change: transform; }
+.globe { position: absolute; left: 50%; pointer-events: none; will-change: transform; }
 .globe-gl canvas { display: block; }
-.globe-hint { margin-top: -6px; font-size: 11.5px; font-weight: 500; color: #fff; white-space: nowrap;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75), 0 0 8px rgba(0, 0, 0, 0.5); }

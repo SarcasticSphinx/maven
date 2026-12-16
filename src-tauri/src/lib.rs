@@ -585,21 +585,28 @@ fn start_assist(app: AppHandle, front: Value) {
 /// screen when it helps), or nothing (close quietly).
 async fn assist_task(app: AppHandle, gen: u64, front: Value) {
     let state = app.state::<AppState>();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    LISTEN_GEN.fetch_add(1, Ordering::SeqCst);
-    let sid = format!("assist-{gen}");
-    *LISTEN_SID.lock() = sid.clone();
-    *LISTEN_TX.lock() = Some(tx);
-    // Held: as long as the key is down. A tap: up to 9 s to start talking, and a 2.2 s pause ends the question.
-    let listening = listen_session(&app, &sid, (9.0, 2.2)).await;
-    let (text, reason) = match listening {
-        Ok(_) => {
-            let r = tokio::time::timeout(Duration::from_secs(130), rx).await.ok().and_then(|r| r.ok()).unwrap_or_default();
-            LISTEN_LIVE.store(false, Ordering::SeqCst);
-            r
+    // Held: as long as the key is down. A tap: 5 s to start talking (then Maven
+    // asks what you'd like to know and listens again), and a 2.2 s pause ends the question.
+    let first = assist_listen(&app, &format!("assist-{gen}"), (5.0, 2.2)).await;
+    let quiet_start = matches!(&first, Ok((t, r)) if r == "quiet" && t.trim().is_empty());
+    let listening = if quiet_start
+        && ASSIST_GEN.load(Ordering::SeqCst) == gen
+        && !ASSIST_CIRCLED.load(Ordering::SeqCst)
+        && !ASSIST_DRAWING.load(Ordering::SeqCst)
+        && !state.capturing.load(Ordering::SeqCst)
+        && !state.settings.read().quiet
+    {
+        greet(&app, gen).await;
+        if ASSIST_GEN.load(Ordering::SeqCst) != gen {
+            return;
         }
+        assist_listen(&app, &format!("assist-{gen}b"), (8.0, 2.2)).await
+    } else {
+        first
+    };
+    let (text, reason) = match listening {
+        Ok(r) => r,
         Err(e) => {
-            LISTEN_TX.lock().take();
             let _ = app.emit_to("board", "board:listen", json!({"state": "unavailable", "error": e}));
             notice(&app, &format!("Voice is off ({e}). You can still circle something."));
             // No voice: the circle still works. Wait for one (or for Esc).
@@ -660,6 +667,73 @@ async fn assist_task(app: AppHandle, gen: u64, front: Value) {
             let _ = app.emit_to("board", "board:esc", ());
         }
     }
+}
+
+/// One listening round of the Control + Option assistant: what was said, and why it ended.
+async fn assist_listen(app: &AppHandle, sid: &str, free: (f64, f64)) -> Result<(String, String), String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    LISTEN_GEN.fetch_add(1, Ordering::SeqCst);
+    *LISTEN_SID.lock() = sid.to_string();
+    *LISTEN_TX.lock() = Some(tx);
+    if let Err(e) = listen_session(app, sid, free).await {
+        LISTEN_TX.lock().take();
+        return Err(e);
+    }
+    let r = tokio::time::timeout(Duration::from_secs(130), rx).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+    LISTEN_LIVE.store(false, Ordering::SeqCst);
+    Ok(r)
+}
+
+/// Ways Maven asks what you'd like to know when you haven't said anything yet.
+const GREETINGS: &[&str] = &[
+    "Hey, what do you want to know?",
+    "What are you curious about?",
+    "Hi! What can I help you learn?",
+    "I'm listening. What's on your mind?",
+    "What would you like to explore?",
+    "Go ahead, ask me anything.",
+    "What shall we figure out together?",
+    "Hey there. What would you like to learn?",
+];
+static LAST_GREETING: AtomicU32 = AtomicU32::new(u32::MAX);
+/// The uid of the last line Maven finished saying (set from the helper's speech_end).
+static SPEECH_DONE: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
+
+/// Say a greeting (a different one each time) and wait until it has been said.
+/// The microphone is off meanwhile, so Maven never hears itself.
+async fn greet(app: &AppHandle, gen: u64) {
+    let state = app.state::<AppState>();
+    let n = GREETINGS.len() as u32;
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let mut pick = seed % n;
+    if pick == LAST_GREETING.load(Ordering::SeqCst) {
+        pick = (pick + 1 + seed / 7 % (n - 1)) % n;
+    }
+    LAST_GREETING.store(pick, Ordering::SeqCst);
+    let text = GREETINGS[pick as usize].to_string();
+    let uid = format!("greet:{gen}");
+    SPEECH_DONE.lock().clear();
+    let (voice, rate) = {
+        let s = state.settings.read();
+        (s.voice.clone(), s.speed)
+    };
+    if let Some(v) = tts::resolve(&voice) {
+        tts::speak(&state.native(), uid.clone(), text, v, rate);
+    } else {
+        let voice = if voice.is_empty() || voice.starts_with(tts::PREFIX) { Value::Null } else { json!(voice) };
+        if state.native().call("speak", json!({"uid": uid, "text": text, "rate": rate, "voice": voice}), 5000).await.is_err() {
+            return;
+        }
+    }
+    // Wait for it to be said (or for the session to end), at most 10 s.
+    for _ in 0..100 {
+        if *SPEECH_DONE.lock() == uid || ASSIST_GEN.load(Ordering::SeqCst) != gen {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // A breath before the microphone opens again.
+    tokio::time::sleep(Duration::from_millis(200)).await;
 }
 
 /// A short message for the notch (the board may be hidden).
@@ -1873,6 +1947,9 @@ pub fn run() {
                         let h3 = h2.clone();
                         tauri::async_runtime::spawn(async move { clear_annotations_inner(&h3).await });
                     } else {
+                        if ev["event"] == "speech_end" {
+                            *SPEECH_DONE.lock() = ev["uid"].as_str().unwrap_or("").to_string();
+                        }
                         let _ = h2.emit("native", ev);
                     }
                 })
