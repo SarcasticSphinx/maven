@@ -425,6 +425,11 @@ async fn start_lasso(app: AppHandle) {
     }
     // Pressed again while Maven is listening or waiting for a circle: cancel.
     if state.lasso.lock().is_some() || ASSIST_ACTIVE.load(Ordering::SeqCst) {
+        if CUT_IN.load(Ordering::SeqCst) {
+            // Cutting into a lesson: only the question is called off; the lesson carries on.
+            cancel_cut_in(&app).await;
+            return;
+        }
         end_assist();
         let _ = app.emit_to("board", "board:esc", ());
         return;
@@ -435,17 +440,33 @@ async fn start_lasso(app: AppHandle) {
         return;
     }
     let voice = state.settings.read().listen;
+    // A lesson is on: Control + Option cuts in, like the hotkey. The lesson
+    // pauses where it is (nothing is closed or cleared); what you circle and
+    // say is answered on a board of its own, then the lesson carries on.
+    let board_up = app.get_webview_window("board").map(|b| b.is_visible().unwrap_or(false)).unwrap_or(false);
+    let cut_in = (board_up && LESSON_LIVE.load(Ordering::SeqCst)) || sheets::any_open();
+    CUT_IN.store(cut_in, Ordering::SeqCst);
+    if cut_in {
+        let _ = app.emit_to("board", "board:hold-for-ask", ());
+    }
     // Stop whatever Maven was doing *before* the circling layer goes up:
     // clearing old screen marks hides the overlay windows, so doing it after
     // showing the layer left it invisible (no pointer, clicks still caught).
-    if voice {
+    if voice && !cut_in {
         cancel_running(&state);
         tts::cancel();
         let _ = native.call("stopSpeech", json!({}), 300).await;
         stop_listening(&app);
         clear_annotations_inner(&app).await;
+    } else if cut_in {
+        stop_listening(&app);
     }
-    let Ok(cur) = app.cursor_position() else { return };
+    let Ok(cur) = app.cursor_position() else {
+        if cut_in {
+            cancel_cut_in(&app).await;
+        }
+        return;
+    };
     let monitors = app.available_monitors().unwrap_or_default();
     let idx = monitors
         .iter()
@@ -475,7 +496,9 @@ async fn start_lasso(app: AppHandle) {
 
     // Control + Option is also "Hey Maven": listen right away. Circle something,
     // just ask, or both; silence with no circle tells you so and closes.
-    if voice {
+    if voice && cut_in {
+        start_assist(app.clone(), front);
+    } else if voice {
         if let Some(board) = app.get_webview_window("board") {
             let from = show_board_stealth(&app, &board);
             let _ = app.global_shortcut().register(esc_shortcut());
@@ -609,6 +632,16 @@ async fn assist_task(app: AppHandle, gen: u64, front: Value) {
     }
     ASSIST_ACTIVE.store(false, Ordering::SeqCst);
 
+    if CUT_IN.swap(false, Ordering::SeqCst) {
+        // Cut into a lesson: the board answers beside it (or carries on, if nothing was asked).
+        hide_lasso(&app).await;
+        give_focus_back(&app, &front).await;
+        let circled = ASSIST_CIRCLED.load(Ordering::SeqCst);
+        let selected = if circled { state.session.lock().as_ref().map(|s| s.selection.clone()) } else { None };
+        let _ = app.emit_to("board", "board:lasso-ask", json!({"said": said, "circled": circled, "selected": selected}));
+        return;
+    }
+
     if ASSIST_CIRCLED.load(Ordering::SeqCst) && state.session.lock().is_some() {
         let mode = if visualize_request(&said).is_some() { "visualize" } else { "quick" };
         let focus = if said.is_empty() { None } else { Some(said) };
@@ -737,6 +770,11 @@ struct Area {
 
 #[tauri::command]
 fn lasso_cancel(app: AppHandle) {
+    if CUT_IN.load(Ordering::SeqCst) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { cancel_cut_in(&app).await });
+        return;
+    }
     if ASSIST_ACTIVE.load(Ordering::SeqCst) {
         end_assist();
         let _ = app.emit_to("board", "board:esc", ());
@@ -775,7 +813,9 @@ async fn lasso_done(app: AppHandle, rect: Area, points: Vec<[f64; 2]>) -> Result
 
     let assisting = ASSIST_ACTIVE.load(Ordering::SeqCst);
     let gen = ASSIST_GEN.load(Ordering::SeqCst);
-    if !assisting {
+    // Circling to ask something in the middle of a lesson: the boards stay as they are.
+    let cut_in = CUT_IN.load(Ordering::SeqCst);
+    if !assisting && !cut_in {
         cancel_running(&state);
         tts::cancel();
         let _ = native.call("stopSpeech", json!({}), 300).await;
@@ -802,16 +842,24 @@ async fn lasso_done(app: AppHandle, rect: Area, points: Vec<[f64; 2]>) -> Result
             let msg = format!(
                 "Maven couldn't capture what you circled ({e}). Allow Screen Recording for Maven in Settings > Setup, then quit and reopen Maven."
             );
-            let _ = board.emit("board:open", json!({"phase": "error", "error": msg}));
+            if cut_in {
+                notice(&app, &msg);
+            } else {
+                let _ = board.emit("board:open", json!({"phase": "error", "error": msg}));
+            }
             if assisting {
                 ASSIST_DRAWING.store(false, Ordering::SeqCst);
+            } else if CUT_IN.swap(false, Ordering::SeqCst) {
+                let _ = app.emit_to("board", "board:lasso-ask", json!({"said": "", "circled": false}));
             }
             return Ok(());
         }
     };
     let text = snap["text"].as_str().unwrap_or("").trim().to_string();
     let selection = if text.is_empty() { "(the part of the screen the learner circled; see the image)".to_string() } else { text };
-    let _ = board.emit("board:open", json!({"phase": "context", "selection": selection, "app": front["name"], "method": "lasso"}));
+    if !cut_in {
+        let _ = board.emit("board:open", json!({"phase": "context", "selection": selection, "app": front["name"], "method": "lasso"}));
+    }
 
     let cap = json!({"selection": selection, "app": front, "windowTitle": ""});
     let mut ctx = lesson::build_context(&state, &cap).await;
@@ -838,8 +886,28 @@ async fn lasso_done(app: AppHandle, rect: Area, points: Vec<[f64; 2]>) -> Result
         });
         return Ok(());
     }
+    if CUT_IN.swap(false, Ordering::SeqCst) {
+        // Voice is off: what was circled is the question.
+        let sel = state.session.lock().as_ref().map(|s| s.selection.clone());
+        let _ = app.emit_to("board", "board:lasso-ask", json!({"said": "", "circled": true, "selected": sel}));
+        return Ok(());
+    }
     tauri::async_runtime::spawn(listen_then_start(app.clone(), LessonArgs { mode: "quick".into(), ..Default::default() }));
     Ok(())
+}
+
+/// Control + Option was pressed during a lesson (it cuts in instead of starting over).
+static CUT_IN: AtomicBool = AtomicBool::new(false);
+
+/// Call off a cut-in (Esc, or Control + Option again): the circling layer goes,
+/// and the lesson carries on where it paused. No board is closed.
+async fn cancel_cut_in(app: &AppHandle) {
+    end_assist();
+    stop_listening(app);
+    hide_lasso(app).await;
+    if CUT_IN.swap(false, Ordering::SeqCst) {
+        let _ = app.emit_to("board", "board:lasso-ask", json!({"said": "", "circled": false}));
+    }
 }
 
 // ---------------------------------------------------------------- listen after selecting
@@ -1692,7 +1760,13 @@ pub fn run() {
                 .with_handler(|app, shortcut, event| {
                     if *shortcut == esc_shortcut() {
                         if event.state == ShortcutState::Pressed {
-                            let _ = app.emit_to("board", "board:esc", ());
+                            if CUT_IN.load(Ordering::SeqCst) {
+                                // Esc while cutting into a lesson calls off the question, not the lesson.
+                                let app = app.clone();
+                                tauri::async_runtime::spawn(async move { cancel_cut_in(&app).await });
+                            } else {
+                                let _ = app.emit_to("board", "board:esc", ());
+                            }
                         }
                         return;
                     }

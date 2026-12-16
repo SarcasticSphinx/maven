@@ -428,6 +428,10 @@ export function Board() {
       on("board:esc", () => void latest.current.close()),
       // The hotkey again while a lesson is on: cut in with a question.
       on<{ held?: boolean; selected?: string | null }>("board:interrupt", (p) => latest.current.interrupt(!!p?.held, p?.selected ?? undefined)),
+      // Control + Option during a lesson: pause while you circle and ask…
+      on("board:hold-for-ask", () => latest.current.holdForAsk()),
+      // …then answer that beside the lesson (nothing asked: carry on).
+      on<{ said?: string; circled?: boolean; selected?: string | null }>("board:lasso-ask", (p) => latest.current.lassoAsk(p ?? {})),
       // An extra board was closed (its own ×, or Maven closing it for you).
       on<{ label: string }>("board:sheet-closed", (p) => latest.current.forgetSheet(p.label)),
       // Keep, pressed on an extra board (after Maven asked): save it as a note.
@@ -1095,6 +1099,40 @@ export function Board() {
     });
   }
 
+  /** Control + Option during a lesson: stop talking (nothing is cleared) while they circle and ask. */
+  const lassoHeld = useRef<{ aside: boolean; atEnd: boolean } | null>(null);
+  function holdForAsk() {
+    stopBarge();
+    dict.stop();
+    const atEnd = endAsked.current;
+    afterSpeech.current = null;
+    const asideOn = !!asideId.current || (aside.steps.length > 0 && !aside.finishedPlaying);
+    if (asideOn) aside.hold();
+    else if (lessonId.current && !player.finishedPlaying && !player.suspended) {
+      player.suspend();
+      interrupted.current = true;
+    }
+    lassoHeld.current = { aside: asideOn, atEnd };
+  }
+
+  /** What they circled and said (either may be missing): answered beside the lesson. */
+  function lassoAsk(p: { said?: string; circled?: boolean; selected?: string | null }) {
+    const held = lassoHeld.current ?? { aside: false, atEnd: false };
+    lassoHeld.current = null;
+    setListen(null);
+    const said = p.said?.trim() ?? "";
+    const selected = p.circled ? p.selected?.trim() || "(the part of the screen they circled; see the image)" : undefined;
+    if (said && held.atEnd && !selected && handleEnd(said)) return;
+    if (said || selected) {
+      askAside(said || "Explain what I've just circled, in the context of what we're doing.", { selected, shown: said || "Explain this" });
+      return;
+    }
+    // Nothing asked: carry on.
+    if (held.aside) aside.resume();
+    else if (held.atEnd) listenEnd();
+    else resumeLesson();
+  }
+
   /** Say one line (not part of a lesson), then do `then` once it has been said. */
   function speakThen(text: string, then: () => void) {
     const uid = `say:${Date.now()}`;
@@ -1499,7 +1537,7 @@ export function Board() {
   };
   const clarifying = () => !!clarifyRef.current;
   const keyUp = (held: number) => dict.release(held);
-  const handlers = { active, askAside, asideFinished, resumeLesson, dropAside, interrupt, endOfLesson, listenEnd, handleEnd, forgetSheet, saveSheet, resetNumbers, flash, close, drill, keyUp, askText, submitLearning, openPart, askPart, closePart, partDone, askFromSheet, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
+  const handlers = { holdForAsk, lassoAsk, active, askAside, asideFinished, resumeLesson, dropAside, interrupt, endOfLesson, listenEnd, handleEnd, forgetSheet, saveSheet, resetNumbers, flash, close, drill, keyUp, askText, submitLearning, openPart, askPart, closePart, partDone, askFromSheet, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
   const latest = useRef(handlers);
   latest.current = handlers;
 
