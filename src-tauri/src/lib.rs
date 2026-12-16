@@ -12,11 +12,13 @@ mod llm;
 mod selftest;
 mod evals;
 mod native;
+mod platform;
 mod store;
 mod tts;
 
 use lesson::{LessonArgs, ReadingCtx};
 use native::Native;
+use platform::{make_floating, order_front, Desktop as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -59,39 +61,37 @@ impl AppState {
     }
 }
 
+/// Control + Option on a Mac (reported by the Swift helper), Ctrl + Alt + C
+/// elsewhere (a global shortcut): circle (lasso) or explain the selected text,
+/// per the switch. Held, it is also push to talk. Where circling doesn't work
+/// yet, it always explains the selected text.
+fn on_chord(app: &AppHandle, held_ms: u64) {
+    key_down(held_ms);
+    let h3 = app.clone();
+    let (enabled, text_mode) = {
+        let st = h3.state::<AppState>();
+        let set = st.settings.read();
+        (set.lasso, set.capture_mode == "text" || !platform::Os::HAS_LASSO)
+    };
+    if !enabled {
+    } else if text_mode {
+        tauri::async_runtime::spawn(on_hotkey(h3));
+    } else {
+        tauri::async_runtime::spawn(async move { start_lasso(h3).await });
+    }
+}
+
+/// The chord as a global shortcut where no helper watches the modifier keys.
+#[cfg(not(target_os = "macos"))]
+fn chord_shortcut() -> Shortcut {
+    "Control+Alt+KeyC".parse().unwrap()
+}
+
 fn esc_shortcut() -> Shortcut {
     "Escape".parse().unwrap()
 }
 
-// ---------------------------------------------------------------- windows (macOS behaviour)
-
-/// Float above everything, on every Space, including over full-screen apps,
-/// and don't hide when another app is active.
-fn make_floating(win: &WebviewWindow, level: isize) {
-    let w = win.clone();
-    let _ = win.run_on_main_thread(move || unsafe {
-        if let Ok(ptr) = w.ns_window() {
-            let obj: &objc2::runtime::AnyObject = &*(ptr as *mut objc2::runtime::AnyObject);
-            // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary
-            let behavior: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
-            let _: () = objc2::msg_send![obj, setCollectionBehavior: behavior];
-            let _: () = objc2::msg_send![obj, setLevel: level];
-            let _: () = objc2::msg_send![obj, setHidesOnDeactivate: false];
-        }
-    });
-}
-
-/// Show a window WITHOUT activating MAVEN, so the app you're reading keeps
-/// keyboard focus (orderFrontRegardless instead of makeKeyAndOrderFront).
-fn order_front(win: &WebviewWindow) {
-    let w = win.clone();
-    let _ = win.run_on_main_thread(move || unsafe {
-        if let Ok(ptr) = w.ns_window() {
-            let obj: &objc2::runtime::AnyObject = &*(ptr as *mut objc2::runtime::AnyObject);
-            let _: () = objc2::msg_send![obj, orderFrontRegardless];
-        }
-    });
-}
+// ---------------------------------------------------------------- windows (floating, see platform/)
 
 /// Puts the board beside the pointer at its default size. Returns where the
 /// pointer is relative to the board (points), so the board can grow out of it.
@@ -508,50 +508,10 @@ async fn start_lasso(app: AppHandle) {
     }
 }
 
-/// Hide the Mac's own pointer while circling, so only Maven's coloured arrow
-/// shows. Done from Maven itself (the active app while the circling layer has
-/// focus). The window server only lets an app hide the pointer while it is in
-/// the background after "SetsCursorInBackground" is set on its connection, the
-/// same switch screen-annotation apps use. Hide and show stay balanced, and
-/// macOS shows the pointer again if Maven quits.
+/// Hide the system pointer while circling, so only Maven's coloured arrow
+/// shows (macOS; see platform/macos.rs).
 fn system_cursor(app: &AppHandle, hide: bool) {
-    static HIDDEN: AtomicBool = AtomicBool::new(false);
-    if HIDDEN.swap(hide, Ordering::SeqCst) == hide {
-        return;
-    }
-    let _ = app.run_on_main_thread(move || unsafe {
-        use std::ffi::c_void;
-        #[link(name = "CoreGraphics", kind = "framework")]
-        extern "C" {
-            fn CGMainDisplayID() -> u32;
-            fn CGDisplayHideCursor(display: u32) -> i32;
-            fn CGDisplayShowCursor(display: u32) -> i32;
-        }
-        #[link(name = "CoreFoundation", kind = "framework")]
-        extern "C" {
-            static kCFBooleanTrue: *const c_void;
-        }
-        extern "C" {
-            fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
-        }
-        if hide {
-            const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-            let conn = dlsym(RTLD_DEFAULT, c"_CGSDefaultConnection".as_ptr());
-            let set = dlsym(RTLD_DEFAULT, c"CGSSetConnectionProperty".as_ptr());
-            if !conn.is_null() && !set.is_null() {
-                let conn: extern "C" fn() -> i32 = std::mem::transmute(conn);
-                let set: extern "C" fn(i32, i32, *const c_void, *const c_void) -> i32 = std::mem::transmute(set);
-                if let Some(cls) = objc2::runtime::AnyClass::get(c"NSString") {
-                    let key: *mut objc2::runtime::AnyObject = objc2::msg_send![cls, stringWithUTF8String: c"SetsCursorInBackground".as_ptr()];
-                    let cid = conn();
-                    set(cid, cid, key as *const c_void, kCFBooleanTrue);
-                }
-            }
-            CGDisplayHideCursor(CGMainDisplayID());
-        } else {
-            CGDisplayShowCursor(CGMainDisplayID());
-        }
-    });
+    platform::Os::system_cursor(app, hide)
 }
 
 // ---------------------------------------------------------------- assistant (talk to Maven)
@@ -1583,7 +1543,7 @@ fn orb_sound(state: tauri::State<'_, AppState>) {
     if !path.exists() {
         let _ = std::fs::write(&path, orb_wav());
     }
-    let _ = std::process::Command::new("/usr/bin/afplay").arg("-v").arg("0.35").arg(&path).spawn();
+    platform::Os::play_cue(&path, 0.35);
 }
 
 fn orb_wav() -> Vec<u8> {
@@ -1728,13 +1688,13 @@ fn open_path(which: String, state: tauri::State<AppState>) {
         "voice-words" => store::path("voice-words.txt"),
         _ => store::root(),
     };
-    let _ = std::process::Command::new("open").arg(p).spawn();
+    platform::open(p);
 }
 
 #[tauri::command]
 fn open_url(url: String) {
     if url.starts_with("https://") || url.starts_with("x-apple.systempreferences:") {
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        platform::open(url);
     }
 }
 
@@ -1915,6 +1875,15 @@ pub fn run() {
                         }
                         return;
                     }
+                    #[cfg(not(target_os = "macos"))]
+                    if *shortcut == chord_shortcut() {
+                        if event.state == ShortcutState::Released {
+                            key_up(app);
+                        } else {
+                            on_chord(app, 0);
+                        }
+                        return;
+                    }
                     // Hold the hotkey to talk for as long as it's down; let go to send.
                     if event.state == ShortcutState::Released {
                         key_up(app);
@@ -1955,6 +1924,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory); // menu-bar app, no Dock icon
 
+            eprintln!("[maven] starting on {}", platform::Os::NAME);
             let handle = app.handle().clone();
             let h2 = handle.clone();
             let native = tauri::async_runtime::block_on(async move {
@@ -1984,21 +1954,8 @@ pub fn run() {
                     } else if ev["event"] == "chord_up" {
                         key_up(&h2);
                     } else if ev["event"] == "chord" {
-                        // Control + Option: circle (lasso) or explain the selected text, per the switch.
                         // The helper reports it after a quarter second held; held, it is also push to talk.
-                        key_down(250);
-                        let h3 = h2.clone();
-                        let (enabled, text_mode) = {
-                            let st = h3.state::<AppState>();
-                            let set = st.settings.read();
-                            (set.lasso, set.capture_mode == "text")
-                        };
-                        if !enabled {
-                        } else if text_mode {
-                            tauri::async_runtime::spawn(on_hotkey(h3));
-                        } else {
-                            tauri::async_runtime::spawn(async move { start_lasso(h3).await });
-                        }
+                        on_chord(&h2, 250);
                     } else if ev["event"] == "listen_partial" {
                         let mine = ev["sid"].as_str() == Some(LISTEN_SID.lock().as_str());
                         if mine {
@@ -2036,7 +1993,7 @@ pub fn run() {
             tauri::async_runtime::block_on(async move { ext.start() });
 
             create_windows(&handle)?;
-            if let Err(e) = island::create(&handle, make_floating) {
+            if let Err(e) = island::create(&handle) {
                 eprintln!("[maven] notch island unavailable: {e}");
             }
 
@@ -2044,10 +2001,17 @@ pub fn run() {
                 eprintln!("[maven] {e}; falling back to Ctrl+Alt+Space");
                 let _ = register_hotkey(&handle, "Control+Alt+Space");
             }
+            #[cfg(not(target_os = "macos"))]
+            if let Err(e) = handle.global_shortcut().register(chord_shortcut()) {
+                eprintln!("[maven] chord shortcut unavailable: {e}");
+            }
 
             // Tray / menu bar.
+            #[cfg(target_os = "macos")]
             let hk = settings.hotkey.replace("Alt", "⌥").replace("Control", "⌃").replace("Shift", "⇧").replace("Super", "⌘").replace("+", "");
-            let explain = MenuItem::with_id(app, "about", format!("Maven: Control + Option to circle, {hk} for selected text"), false, None::<&str>)?;
+            #[cfg(not(target_os = "macos"))]
+            let hk = settings.hotkey.replace("Control", "Ctrl").replace("+", " + ");
+            let explain = MenuItem::with_id(app, "about", format!("Maven: {} to circle, {hk} for selected text", platform::Os::CHORD_LABEL), false, None::<&str>)?;
             let spend = MenuItem::with_id(app, "spend", format!("This month: ${:.2} of ${:.2}", store::month_spend(), settings.monthly_cap), false, None::<&str>)?;
             let settings_i = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
             let interview = MenuItem::with_id(app, "interview", "Run onboarding interview", true, None::<&str>)?;
@@ -2068,7 +2032,7 @@ pub fn run() {
                     "perms" => open_settings(app, Some("setup")),
                     "interview" => start_interview(app.clone()),
                     "folder" => {
-                        let _ = std::process::Command::new("open").arg(store::root()).spawn();
+                        platform::open(store::root());
                     }
                     "quit" => app.exit(0),
                     _ => {}

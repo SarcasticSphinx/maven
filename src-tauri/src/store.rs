@@ -242,7 +242,8 @@ impl Default for Settings {
         p.insert("nginx".into(), "engine-x".into());
         p.insert("RUET".into(), "roo-et".into());
         Self {
-            hotkey: "Alt+Space".into(),
+            // Windows keeps Alt + Space for every window's system menu.
+            hotkey: if cfg!(windows) { "Control+Alt+Space" } else { "Alt+Space" }.into(),
             voice: String::new(),
             speed: 1.0,
             quiet: false,

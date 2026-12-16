@@ -1,0 +1,60 @@
+# Keeps Maven building on every platform it targets. macOS is the product;
+# Windows and Linux use the stand-ins in src-tauri/src/platform/.
+name: platforms
+
+on:
+  push:
+    branches: [main, cs-math-tutor]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+          - os: windows-latest
+          - os: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Linux libraries for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - run: pnpm install --frozen-lockfile
+      - name: Swift helper
+        if: runner.os == 'macOS'
+        run: sh scripts/build-helper.sh
+      - name: Front end
+        run: pnpm exec vite build
+      - name: Check
+        working-directory: src-tauri
+        run: cargo check --all-targets
+      - name: Unit tests
+        working-directory: src-tauri
+        run: cargo test --lib
+      - name: Build the app (no installer)
+        if: runner.os == 'Windows'
+        working-directory: src-tauri
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: maven-windows-exe
+          path: src-tauri/target/release/maven.exe
+          retention-days: 14
