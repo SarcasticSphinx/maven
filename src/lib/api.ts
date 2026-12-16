@@ -139,6 +139,31 @@ export type UsageRow = {
 
 export type Voice = { id: string; name: string; lang: string; quality: string };
 
+/** One page in the notes library (see src-tauri/src/notes.rs). */
+export type NotePage = {
+  path: string;
+  name: string;
+  kind: "lesson" | "md";
+  title: string;
+  created: number;
+  modified: number;
+  domain?: string | null;
+  level?: string | null;
+  steps: number;
+  thumb?: string | null;
+  tags: string[];
+  links: string[];
+  sources: number;
+  excerpt: string;
+  text: string;
+};
+export type NotesListing = {
+  root: string;
+  folders: { path: string; name: string; modified: number }[];
+  pages: NotePage[];
+  library: { starred?: string[]; colors?: Record<string, string>; recent?: string[] };
+};
+
 export const api = {
   startLesson: (args: {
     mode: string;
@@ -200,6 +225,18 @@ export const api = {
     invoke<{ section: string; text: string }>("propose_line", { question, answer }),
   appendProfileLine: (section: string, text: string) => invoke("append_profile_line", { section, text }),
   growBoard: (width: number, height: number) => invoke("grow_board", { width, height }),
+  // The notes library (~/Maven/notes): folders, lesson revision pages, Markdown pages.
+  notesOpen: (path?: string) => invoke("notes_open", { path }),
+  notesList: () => invoke<NotesListing>("notes_list"),
+  notesRead: (path: string) => invoke<string>("notes_read", { path }),
+  notesImage: (path: string) => invoke<string>("notes_image", { path }),
+  notesWrite: (path: string, content: string) => invoke("notes_write", { path, content }),
+  notesSaveLesson: (page: unknown, at?: string, png?: string) => invoke<string>("notes_save_lesson", { page, at, png }),
+  notesRename: (from: string, to: string) => invoke<string>("notes_rename", { from, to }),
+  notesTrash: (path: string) => invoke("notes_trash", { path }),
+  notesNewFolder: (parent: string, name: string) => invoke<string>("notes_new_folder", { parent, name }),
+  notesNewPage: (parent: string, title: string) => invoke<string>("notes_new_page", { parent, title }),
+  notesReveal: (path: string) => invoke("notes_reveal", { path }),
   islandInfo: () => invoke<{ has_notch: boolean; width: number; height: number }>("island_info"),
   islandPanel: (width: number, height: number) => invoke("island_panel", { width, height }),
   islandClosed: (width: number) => invoke("island_closed", { width }),

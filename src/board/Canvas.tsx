@@ -775,8 +775,11 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
               }),
             Math.max(0, at - performance.now()),
           );
-        } else if (WIDGET_TYPES.has(it.type) && !drawn.current.has(id)) {
+        } else if (WIDGET_TYPES.has(it.type) && !started3d.current.has(id)) {
           // Widgets animate themselves; the pen only says when they start.
+          // (Tracked like scenes, not by "drawn": a board restored with set()
+          // marks everything drawn, and its widgets must still be started.)
+          started3d.current.add(id);
           drawn.current.add(id);
           written.current.add(id);
           const instantly = restored.current.has(id);

@@ -164,8 +164,8 @@ pub struct Budget {
 /// A light answer: about this many things on the board, no more.
 pub const LIGHT_UNITS: usize = 8;
 
-/// Marks, arrows and camera moves point at what's there; they cost nothing.
-const FREE: &[&str] = &["clear", "circle", "underline", "check", "mark", "cross_out", "focus3d", "arrow", "group"];
+/// Marks, arrows, headings and camera moves point at what's there; they cost nothing.
+const FREE: &[&str] = &["clear", "heading", "circle", "underline", "check", "mark", "cross_out", "focus3d", "arrow", "group"];
 
 impl Budget {
     pub fn new(draw: Draw) -> Self {

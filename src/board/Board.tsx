@@ -1,6 +1,7 @@
 import { emit, emitTo } from "@tauri-apps/api/event";
 import {
   BookmarkPlus,
+  BookOpen,
   Mic,
   ChevronRight,
   FolderOpen,
@@ -36,6 +37,8 @@ const loadObjects = () =>
 import { Interview } from "./Interview";
 import { useDictation } from "../lib/dictation";
 import { Player, toneRate } from "./player";
+import { Recorder, type LessonPage, type Picture, type Source } from "../notes/record";
+import { BoardHeading } from "./BoardHeading";
 
 type Entry = { kind: "say" | "q"; text: string };
 type Crumb = { term: string; selection: string; items: BoardItem[]; transcript: Entry[]; script: string[] };
@@ -158,6 +161,26 @@ export function Board() {
   // A line Maven says on its own (outside a lesson), and what follows once it's said.
   const afterSpeech = useRef<{ uid: string; fn: () => void } | null>(null);
   const snaps = useRef(new Map<string, (png?: string) => void>());
+  // The board's heading: the topic the lesson named (a "heading" item retitles it for a new part).
+  const [heading, setHeadingState] = useState<{ text: string; domain?: string; n: number } | null>(null);
+  const headingN = useRef(0);
+  const setHeading = (text: string | null, domain?: string) => {
+    if (!text?.trim()) return setHeadingState(null);
+    setHeadingState((h) => (h?.text === text.trim() ? h : { text: text.trim(), domain: domain ?? h?.domain, n: ++headingN.current }));
+  };
+  // Every lesson is saved as a revision page in the notes library as it is taught (no model call).
+  const thumb = useRef<string | undefined>(undefined);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const recorder = useMemo(
+    () =>
+      new Recorder(async (page: LessonPage, at?: string) => {
+        const path = await api.notesSaveLesson(page, at, thumb.current);
+        thumb.current = undefined; // a picture is written once; later saves keep it
+        if (path) setSavedAt(path);
+        return path;
+      }),
+    [],
+  );
 
   const pushTranscript = (e: Entry) => {
     transcriptRef.current = [...transcriptRef.current, e];
@@ -171,7 +194,9 @@ export function Board() {
   const player = useMemo(
     () =>
       new Player({
-        apply: (_i, step: Step) => {
+        apply: (i, step: Step) => {
+          if (lessonId.current) recorder.step("lesson", lessonId.current, i, step);
+          if (Array.isArray((step as { sources?: Source[] }).sources)) recorder.sources((step as { sources: Source[] }).sources);
           // A scene is built while this step is spoken: it gets the words, their
           // pace and the moment they started, so each part appears as it is named.
           const cue = { __say: step.say ?? "", __rate: player.speed * toneRate(step.tone), __at: performance.now() };
@@ -212,7 +237,9 @@ export function Board() {
     () =>
       new Player(
         {
-          apply: (_i, step: Step) => {
+          apply: (i, step: Step) => {
+            recorder.step("aside", asideDetail.current?.id ?? asideId.current ?? "aside", i, step);
+            if (Array.isArray((step as { sources?: Source[] }).sources)) recorder.sources((step as { sources: Source[] }).sources);
             const cue = { __say: step.say ?? "", __rate: aside.speed * toneRate(step.tone), __at: performance.now() };
             // An answer beside the lesson never wipes the boards.
             const board = step.board?.filter((b) => b && b.type !== "clear").map((b) => (b.type === "scene" ? ({ ...b, ...cue } as BoardItem) : b));
@@ -294,6 +321,8 @@ export function Board() {
           setStatus({});
           setCaption("");
           setAppName(p.app ?? "");
+          setHeading(null);
+          setSavedAt(null);
           setPhase("capturing");
           setLoading(true);
         } else if (p.phase === "context") {
@@ -313,7 +342,7 @@ export function Board() {
           setPhase("error");
         }
       }),
-      on<{ id: string; mode: string; selection: string; model: string; note?: string; source?: string; title?: string; aside?: boolean }>("lesson:start", (p) => {
+      on<{ id: string; mode: string; selection: string; model: string; note?: string; source?: string; title?: string; location?: string; aside?: boolean }>("lesson:start", (p) => {
         if (p.aside) {
           // The answer to a question asked mid-lesson (its id may arrive before the call returns).
           if (!asideId.current && asidePending.current) asideId.current = p.id;
@@ -332,6 +361,11 @@ export function Board() {
         detailNow.current = p.mode === "question" && detailNext.current ? { ...detailNext.current, made: false } : null;
         detailNext.current = null;
         if (p.mode !== "question") {
+          // A new lesson: a new revision page (the last one is saved first) and no heading until it names its topic.
+          recorder.begin(p.id, { app: p.source || undefined, doc: p.title || undefined, location: p.location || undefined, selection: p.selection || undefined, mode: p.mode });
+          thumb.current = undefined;
+          setSavedAt(null);
+          setHeading(null);
           latest.current.partDone(true);
           latest.current.resetSheets();
           latest.current.resetNumbers();
@@ -347,10 +381,18 @@ export function Board() {
         setPhase("lesson");
         setStatus((s) => ({ ...s, model: p.model, note: p.note, source: p.source, title: p.title }));
       }),
-      on<{ id: string; title: string; aside?: boolean }>("lesson:title", (p) => {
-        if (!p.aside || !p.title) return;
+      on<{ id: string; title: string; aside?: boolean; domain?: string | null; level?: string | null }>("lesson:title", (p) => {
+        if (!p.title) return;
+        if (!p.aside) {
+          // The lesson named its topic: it heads the board and titles the lesson's page.
+          if (p.id !== lessonId.current) return;
+          recorder.title(p.title, { domain: p.domain ?? undefined, level: p.level ?? undefined });
+          setHeading(p.title, p.domain ?? undefined);
+          return;
+        }
         if (asideId.current ? p.id !== asideId.current : !asidePending.current) return;
         const d = asideDetail.current;
+        recorder.partTitle(p.title);
         if (!d || !d.topic) return;
         d.title = p.title;
         // Its board is already up: retitle it.
@@ -375,7 +417,11 @@ export function Board() {
         script.current.push(JSON.stringify(p.step));
         player.push(p.step);
       }),
-      on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number; clarify?: Clarify | null; aside?: boolean; about?: string | null }>("lesson:done", (p) => {
+      // Web pages a searched answer used: they go on the lesson's page.
+      on<{ id: string; sources?: Source[] }>("lesson:sources", (p) => recorder.sources(p.sources ?? [])),
+      on<Partial<Picture>>("lesson:picture", (p) => recorder.picture(p)),
+      on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number; clarify?: Clarify | null; aside?: boolean; about?: string | null; sources?: Source[] }>("lesson:done", (p) => {
+        if (p.sources?.length) recorder.sources(p.sources);
         if (p.aside) {
           if (p.id !== asideId.current) return;
           asidePending.current = false;
@@ -515,6 +561,7 @@ export function Board() {
   // ------------------------------------------------ actions
 
   async function close(keepMarks = false) {
+    void recorder.flush();
     dropAside();
     player.reset();
     endAsked.current = false;
@@ -562,6 +609,18 @@ export function Board() {
     const boardFor = (key?: string) => (key ? sheetOf.current.get(key) ?? itemSheet.current.get(key) ?? (key && here.some((h) => h.id === key) ? "board" : undefined) : undefined);
     for (const it of items) {
       if (!it || typeof it !== "object") continue;
+      if (it.type === "heading") {
+        // A new heading for a board: a panel's (by "in"), an answer's own board, or this one.
+        const text = (it.text ?? "").trim();
+        const label = (it.in && sheetOf.current.get(it.in)) || (detail?.made ? sheetOf.current.get(detail.id) : undefined);
+        if (!text) continue;
+        if (label) {
+          sheetTitles.current.set(label, text);
+          void emitTo(label, "sheet:title", { to: label, title: text }).catch(() => {});
+        } else if (detail && !detail.made) detail.title = text;
+        else setHeading(text);
+        continue;
+      }
       if (it.type === "clear") {
         // Wipes this board only: other boards are never closed for you.
         here.push(it);
@@ -988,6 +1047,9 @@ export function Board() {
     asideDetail.current = { id: o.detailId ?? `aside-${++asideN.current}`, title: o.title ?? "", made: false, topic: !o.title };
     asideInfo.current = { q };
     pushTranscript({ kind: "q", text: o.shown ?? q });
+    // On the lesson's page the answer gets a part of its own, under the question as they asked it.
+    if (!recorder.page) recorder.begin(`ask-${Date.now()}`, { selection: currentSelection || undefined, mode: "ask" });
+    recorder.ask("aside", asideDetail.current.id, (o.shown ?? q).replace(/\[[^\]]*\]\s*/g, "").trim(), o.title);
     const taught = player.spokenSoFar();
     const last = [...taught].reverse().find((st) => st.say?.trim())?.say?.trim() ?? "";
     const sel = o.selected?.trim() ? ` They have now selected on their screen: "${short(o.selected.trim(), 700)}".` : "";
@@ -1014,6 +1076,7 @@ export function Board() {
 
   /** The answer beside the lesson has been said. */
   function asideFinished() {
+    recorder.save();
     asideId.current = null;
     asidePending.current = false;
     setCaption("");
@@ -1181,6 +1244,14 @@ export function Board() {
   /** The lesson is over: ask whether to keep any boards, then listen for that or a follow-up. */
   function endOfLesson() {
     stopBarge();
+    // The lesson is on its page now; the board's picture becomes the page's thumbnail.
+    if (recorder.hasContent()) {
+      const shot = !stealthRef.current && canvas.current?.items().length ? canvas.current.snapshot().catch(() => undefined) : Promise.resolve(undefined);
+      void shot.then((png) => {
+        if (png) thumb.current = png;
+        recorder.save();
+      });
+    }
     const boards = boardsOnScreen();
     if (!boards.length) {
       // Nothing on screen: listen for a follow-up; silence puts Maven away.
@@ -1649,9 +1720,31 @@ export function Board() {
         )}
       </AnimatePresence>
 
+      <AnimatePresence initial={false}>{heading && !stealth && <BoardHeading key="heading" text={heading.text} domain={heading.domain} n={heading.n} />}</AnimatePresence>
+
       <div className="board" ref={boardEl}>
         <Canvas ref={canvas} onGrow={(w, h) => void api.growBoard(w, h).catch(() => {})} onAsk={(it, at) => latest.current.openPart(it, at)} />
         {mainNo != null && <div className="board-no">{mainNo}</div>}
+        {/* The lesson is saved as a revision page: one click opens it in the notes library. */}
+        <AnimatePresence>
+          {savedAt && !stealth && (
+            <motion.button
+              key="saved"
+              className="saved-pill"
+              title="Saved as a revision page. Open it in your notes"
+              onClick={() => void api.notesOpen(savedAt).catch(() => {})}
+              initial={{ opacity: 0, y: 10, scale: 0.8 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 6, scale: 0.9 }}
+              transition={SPRING}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.95 }}
+            >
+              <BookOpen size={13} />
+              <span>Saved to Notes</span>
+            </motion.button>
+          )}
+        </AnimatePresence>
         <AnimatePresence>
           {offerKeep && !stealth && (
             <motion.button

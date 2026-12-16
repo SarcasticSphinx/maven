@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { resolve } from "node:path";
 
-// Pages: the board (index), settings, the notch island, and the click-through screen overlay.
+// Pages: the board (index), settings, the notch island, the click-through screen overlay, extra boards, the notes library.
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
@@ -16,6 +16,7 @@ export default defineConfig({
         overlay: resolve(__dirname, "overlay.html"),
         island: resolve(__dirname, "island.html"),
         sheet: resolve(__dirname, "sheet.html"),
+        notes: resolve(__dirname, "notes.html"),
       },
     },
   },
