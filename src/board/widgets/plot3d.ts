@@ -129,9 +129,25 @@ export async function mountPlot3D(host: HTMLDivElement, labelLayer: HTMLDivEleme
     place();
     renderer.render(scene, camera);
     const v = new THREE.Vector3();
+    // Tags that would cover one another are nudged apart: a tick number moves
+    // down, a name up (two ends of axes meet at the same corner).
+    const placed: { x: number; y: number; w: number; h: number }[] = [];
     for (const t of tags) {
       v.copy(t.at).applyMatrix4(root.matrixWorld).project(camera);
-      t.el.style.transform = `translate(${((v.x + 1) / 2) * W}px, ${((1 - v.y) / 2) * H}px) translate(-50%, -50%)`;
+      const x = ((v.x + 1) / 2) * W;
+      let y = ((1 - v.y) / 2) * H;
+      const w = t.el.offsetWidth || 20;
+      const h = t.el.offsetHeight || 14;
+      const dir = t.el.classList.contains("tick") ? 1 : -1;
+      if (v.z < 1) {
+        for (let n = 0; n < 6; n++) {
+          const hit = placed.find((p) => Math.abs(p.x - x) < (p.w + w) / 2 + 1 && Math.abs(p.y - y) < (p.h + h) / 2 + 1);
+          if (!hit) break;
+          y = hit.y + dir * ((hit.h + h) / 2 + 1);
+        }
+        placed.push({ x, y, w, h });
+      }
+      t.el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%)`;
       t.el.style.opacity = v.z < 1 ? "1" : "0";
     }
     raf = requestAnimationFrame(frame);
