@@ -106,6 +106,8 @@ export type Settings = {
   voice_input: boolean;
   barge_in: boolean;
   cursor_color: string;
+  /** Lessons may search the web when a question needs fresh facts. */
+  web_search?: boolean;
 };
 
 export type ModelDef = {

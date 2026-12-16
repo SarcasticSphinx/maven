@@ -558,7 +558,8 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
         parts.push(part(b, false));
         vec![Msg { role: "user", parts }]
     };
-    let req = Req { system: system_parts(), messages, max_tokens };
+    let web = state.settings.read().web_search;
+    let req = Req { system: system_parts(), messages, max_tokens, web };
 
     let _ = app.emit(
         "lesson:start",
@@ -667,6 +668,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
                 json!({"id": id, "aside": aside, "cost": c, "ttft_ms": ttft, "total_ms": total, "usage": usage,
                        "steps": index, "spend": store::month_spend(), "cap": state.settings.read().monthly_cap,
                        "draw": planned.map(|d| d.as_str()), "clarify": clarify, "about": about,
+                       "sources": usage.sources, "searches": usage.searches,
                        "error": if index == 0 { Some("The model answered, but not in the lesson format. Try again or switch model.") } else { None }}),
             );
             if asked.is_none() {
@@ -711,6 +713,13 @@ pub fn lesson_steps(obj: Value) -> Vec<Value> {
             }
         }
     }
+    // Spoken text never carries links or citation marks: sources show under the lesson.
+    if let Some(say) = m.get("say").and_then(Value::as_str) {
+        let clean = strip_links(say);
+        if clean != say {
+            m.insert("say".into(), Value::String(clean));
+        }
+    }
     let is_step = m.get("say").and_then(Value::as_str).is_some()
         || m.get("board").is_some_and(Value::is_array)
         || m.get("screen").is_some_and(Value::is_array);
@@ -726,6 +735,68 @@ pub fn lesson_steps(obj: Value) -> Vec<Value> {
         }
     }
     vec![]
+}
+
+/// Take links and citation marks out of a spoken line: "[the 2024 paper](https://…)"
+/// becomes "the 2024 paper", "([nasa.gov](https://…))", bare URLs, "【3】" and
+/// "[2]" go. A web-searched answer otherwise reads URLs aloud.
+pub fn strip_links(s: &str) -> String {
+    let looks_like_host = |t: &str| !t.contains(' ') && t.contains('.') && t.rsplit('.').next().is_some_and(|tld| (2..=6).contains(&tld.len()) && tld.chars().all(|c| c.is_ascii_alphabetic()));
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        // [text](http…)  or  [3]
+        if c == '[' {
+            if let Some(close) = chars[i + 1..].iter().position(|&c| c == ']').map(|p| i + 1 + p) {
+                let text: String = chars[i + 1..close].iter().collect();
+                if chars.get(close + 1) == Some(&'(') {
+                    if let Some(end) = chars[close + 2..].iter().position(|&c| c == ')').map(|p| close + 2 + p) {
+                        let target: String = chars[close + 2..end].iter().collect();
+                        if target.starts_with("http") {
+                            if !looks_like_host(text.trim()) {
+                                out.push_str(&text);
+                            }
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                }
+                // A citation number follows a word and a space ("faster [2]"), unlike an index ("a[2]").
+                let after_word = out.chars().last().is_none_or(|p| p.is_whitespace() || (p.is_ascii_punctuation() && !matches!(p, ']' | ')' | '_')));
+                if after_word && !text.is_empty() && text.chars().all(|c| c.is_ascii_digit() || c == ',' || c == ' ' || c == '-') {
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        // 【3†source】
+        if c == '【' {
+            if let Some(close) = chars[i..].iter().position(|&c| c == '】') {
+                i += close + 1;
+                continue;
+            }
+        }
+        // a bare URL
+        if c == 'h' && (chars[i..].starts_with(&['h', 't', 't', 'p', ':']) || chars[i..].starts_with(&['h', 't', 't', 'p', 's', ':'])) {
+            while i < chars.len() && !chars[i].is_whitespace() && chars[i] != ')' {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    // Leftovers: "()", "( )", a space before punctuation, double spaces.
+    let mut t = out.replace("( )", "").replace("()", "");
+    for p in [" .", " ,", " ;", " :", " !", " ?"] {
+        t = t.replace(p, &p[1..]);
+    }
+    while t.contains("  ") {
+        t = t.replace("  ", " ");
+    }
+    t.trim().to_string()
 }
 
 /// Plain-prose fallback: strip code fences and markdown, group sentences in twos.
@@ -798,6 +869,7 @@ pub async fn utility(state: &AppState, mode: &str, system: &str, user: &str) -> 
         system: vec![part(system, false)],
         messages: vec![Msg { role: "user", parts: vec![part(user, false)] }],
         max_tokens: *cfg.max_tokens.get("utility").unwrap_or(&400),
+        web: false,
     };
     let mut out = String::new();
     let usage = llm::stream(&cfg, &route.model, &route.api_key, &req, |t| out.push_str(t)).await?;
@@ -876,6 +948,17 @@ mod tests {
         }
         assert_eq!(acts.len(), 1);
         assert!(matches!(&acts[0], Act::Ask(c) if c.options == vec!["SSR".to_string(), "SSRF".to_string()]));
+    }
+
+    #[test]
+    fn spoken_lines_lose_links_and_citations() {
+        assert_eq!(strip_links("Voyager 1 is about 25 billion km away ([nasa.gov](https://science.nasa.gov/x))."), "Voyager 1 is about 25 billion km away.");
+        assert_eq!(strip_links("See [the 2024 paper](https://arxiv.org/abs/1) for more [2]."), "See the 2024 paper for more.");
+        assert_eq!(strip_links("Read it at https://example.com/a?b=1 today"), "Read it at today");
+        assert_eq!(strip_links("Python 3.14 shipped in October【4†source】."), "Python 3.14 shipped in October.");
+        assert_eq!(strip_links("A list a[i] stays a[i], a[2] stays, and f(x) stays."), "A list a[i] stays a[i], a[2] stays, and f(x) stays.");
+        let say = "Plain words stay exactly as they are.";
+        assert_eq!(strip_links(say), say);
     }
 
     #[test]

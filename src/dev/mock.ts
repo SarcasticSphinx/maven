@@ -200,7 +200,15 @@ function play() {
   stepIndex = STEPS.length;
   emit("lesson:start", { id, mode: "quick", selection: "Cross-site request forgery", model: "Claude Haiku 5.5", source: "browser", title: "Cross-site request forgery" });
   STEPS.forEach((step, index) => setTimeout(() => emit("lesson:step", { id, index, step }), 400 + index * 250));
-  setTimeout(() => emit("lesson:done", { id, cost: 0.0008, ttft_ms: 742, spend: 0.42, cap: 5 }), 400 + STEPS.length * 250);
+  // ?sources: the answer searched the web, so its pages show under the lesson.
+  const sources = new URLSearchParams(location.search).has("sources")
+    ? [
+        { url: "https://owasp.org/www-community/attacks/csrf", title: "Cross Site Request Forgery (CSRF) | OWASP Foundation" },
+        { url: "https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF", title: "Cross-site request forgery (CSRF) - MDN Web Docs" },
+        { url: "https://www.rfc-editor.org/rfc/rfc6265bis", title: "Cookies: HTTP State Management Mechanism" },
+      ]
+    : undefined;
+  setTimeout(() => emit("lesson:done", { id, cost: 0.0008, ttft_ms: 742, spend: 0.42, cap: 5, sources }), 400 + STEPS.length * 250);
 }
 
 setTimeout(() => {

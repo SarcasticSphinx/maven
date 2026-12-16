@@ -1540,6 +1540,7 @@ async fn test_key(state: tauri::State<'_, AppState>, provider: String) -> Result
         system: vec![llm::part("Reply with the single word: ready", false)],
         messages: vec![llm::Msg { role: "user", parts: vec![llm::part("Ping", false)] }],
         max_tokens: 16,
+        web: false,
     };
     let t0 = Instant::now();
     let mut reply = String::new();
@@ -1655,6 +1656,7 @@ async fn benchmark(state: tauri::State<'_, AppState>) -> Result<Vec<Value>, Stri
                 system: vec![llm::part("You are a tutor. Reply with one short spoken sentence.", false)],
                 messages: vec![llm::Msg { role: "user", parts: vec![llm::part("Explain what a TCP handshake is.", false)] }],
                 max_tokens: 60,
+                web: false,
             };
             match llm::stream(&cfg, model, &api_key, &req, |_| {
                 if first.is_none() {

@@ -54,6 +54,17 @@ pub struct Req {
     pub system: Vec<Part>,
     pub messages: Vec<Msg>,
     pub max_tokens: u32,
+    /// Offer the model a web search it may call when the question needs fresh
+    /// or checkable facts (OpenRouter only; ignored elsewhere). The model
+    /// decides, so a lesson that needs no lookup costs nothing extra.
+    pub web: bool,
+}
+
+/// A web page the answer drew on, shown under the lesson as a link.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Source {
+    pub url: String,
+    pub title: String,
 }
 
 impl Req {
@@ -119,7 +130,39 @@ pub struct Usage {
     /// Which upstream served the call (OpenRouter names one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
+    /// Web searches the model ran for this answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub searches: Option<u64>,
+    /// The pages those searches cited, in order, each once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
 }
+
+impl Usage {
+    fn add_sources(&mut self, annotations: Option<&Value>) {
+        let Some(list) = annotations.and_then(Value::as_array) else { return };
+        for a in list {
+            let c = a.get("url_citation").unwrap_or(a);
+            let Some(url) = c.get("url").and_then(Value::as_str).map(str::trim).filter(|u| u.starts_with("http")) else { continue };
+            if self.sources.iter().any(|s| s.url == url) {
+                continue;
+            }
+            let title = c.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| host(url));
+            self.sources.push(Source { url: url.to_string(), title });
+        }
+    }
+}
+
+/// "https://www.nasa.gov/x" -> "nasa.gov"
+pub fn host(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let h = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    h.trim_start_matches("www.").to_string()
+}
+
+/// What one web search costs on top of tokens when the provider doesn't
+/// report a total (Exa, up to 10 results).
+pub const SEARCH_FEE: f64 = 0.007;
 
 pub fn cost(m: &ModelDef, u: &Usage, free: bool) -> f64 {
     if free && m.free_tier {
@@ -129,7 +172,8 @@ pub fn cost(m: &ModelDef, u: &Usage, free: bool) -> f64 {
         return b;
     }
     let per = 1_000_000.0;
-    (u.input as f64 * m.input
+    u.searches.unwrap_or(0) as f64 * SEARCH_FEE
+        + (u.input as f64 * m.input
         + u.output as f64 * m.output
         + u.cache_read as f64 * m.cache_read.unwrap_or(m.input)
         + u.cache_write as f64 * m.cache_write.unwrap_or(m.input))
@@ -222,11 +266,26 @@ pub async fn stream_until(
             body["usage"] = json!({"include": true});
         }
         merge_extra(&mut body, &model.extra);
-        let mut r = CLIENT.post(format!("{base}/chat/completions")).bearer_auth(key);
-        if model.provider == "openrouter" {
-            r = r.header("X-Title", "Maven");
+        let post = |body: &Value| {
+            let mut r = CLIENT.post(format!("{base}/chat/completions")).bearer_auth(key);
+            if model.provider == "openrouter" {
+                r = r.header("X-Title", "Maven");
+            }
+            r.json(body).send()
+        };
+        if req.web && model.provider == "openrouter" {
+            let mut with_web = body.clone();
+            with_web["tools"] = json!([web_tool(&cfg.web_search)]);
+            let r = post(&with_web).await?;
+            // A model or upstream that can't take tools: answer without searching.
+            if matches!(r.status().as_u16(), 400 | 404 | 422) {
+                post(&body).await?
+            } else {
+                r
+            }
+        } else {
+            post(&body).await?
         }
-        r.json(&body).send().await?
     };
 
     if !resp.status().is_success() {
@@ -316,7 +375,12 @@ pub async fn stream_until(
                         return Ok(usage);
                     }
                 }
+                usage.add_sources(v.pointer("/choices/0/delta/annotations"));
+                usage.add_sources(v.pointer("/choices/0/message/annotations"));
                 if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+                    if let Some(n) = u.pointer("/server_tool_use_details/web_search_requests").and_then(Value::as_u64) {
+                        usage.searches = Some(n);
+                    }
                     let cached = u.pointer("/prompt_tokens_details/cached_tokens").and_then(Value::as_u64).unwrap_or(0);
                     let written = u.pointer("/prompt_tokens_details/cache_write_tokens").and_then(Value::as_u64).unwrap_or(0);
                     usage.input = u["prompt_tokens"].as_u64().unwrap_or(0).saturating_sub(cached + written);
@@ -333,6 +397,16 @@ pub async fn stream_until(
         }
     }
     Ok(usage)
+}
+
+/// OpenRouter's web search server tool, as models.json "web_search" sets it up.
+fn web_tool(w: &store::WebSearch) -> Value {
+    json!({"type": "openrouter:web_search", "parameters": {
+        "engine": w.engine,
+        "max_results": w.max_results,
+        "max_total_results": w.max_total_results,
+        "search_context_size": w.context,
+    }})
 }
 
 /// OpenAI-compatible content part (OpenRouter, Gemini, OpenAI).
@@ -473,6 +547,7 @@ mod tests {
             system: vec![Part { text: "x".repeat(4000), cache: true, image: None }],
             messages: vec![Msg { role: "user", parts: vec![Part { text: "y".repeat(800), cache: false, image: None }, Part { text: String::new(), cache: false, image: Some(("image/png".into(), "AAAA".into())) }] }],
             max_tokens: 100,
+            web: false,
         };
         assert_eq!(req.estimate_tokens(), 1000 + 200 + 1500);
         // stopped before the provider's counts came: estimated from the request and reply
@@ -521,7 +596,7 @@ mod tests {
     async fn openrouter_adapter_reports_auth_errors() {
         let cfg: ModelsConfig = serde_json::from_str(include_str!("../defaults/models.json")).unwrap();
         let model = cfg.models["or-haiku"].clone();
-        let req = Req { system: vec![part("hi", true)], messages: vec![Msg { role: "user", parts: vec![part("hi", false)] }], max_tokens: 10 };
+        let req = Req { system: vec![part("hi", true)], messages: vec![Msg { role: "user", parts: vec![part("hi", false)] }], max_tokens: 10, web: false };
         let err = stream(&cfg, &model, "sk-or-v1-invalid", &req, |_| {}).await.unwrap_err().to_string();
         println!("adapter error: {err}");
         assert!(err.contains("401"), "{err}");
@@ -531,7 +606,7 @@ mod tests {
     async fn anthropic_adapter_reports_auth_errors() {
         let cfg: ModelsConfig = serde_json::from_str(include_str!("../defaults/models.json")).unwrap();
         let model = cfg.models["haiku"].clone();
-        let req = Req { system: vec![part("hi", false)], messages: vec![Msg { role: "user", parts: vec![part("hi", true)] }], max_tokens: 10 };
+        let req = Req { system: vec![part("hi", false)], messages: vec![Msg { role: "user", parts: vec![part("hi", true)] }], max_tokens: 10, web: false };
         let err = stream(&cfg, &model, "sk-ant-invalid", &req, |_| {}).await.unwrap_err().to_string();
         println!("adapter error: {err}");
         assert!(err.contains("401"), "{err}");

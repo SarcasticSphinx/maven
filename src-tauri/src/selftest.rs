@@ -160,7 +160,7 @@ pub(crate) async fn run_case(settings: &store::Settings, cfg: &store::ModelsConf
     lesson::set_screen(c.page.to_string());
     let a = lesson::block_a_text(&ctx, c.page, None);
     let b = lesson::block_b(&ctx, c.mode, c.selection, "", &question, None);
-    let req = Req { system: lesson::system_parts(), messages: vec![Msg { role: "user", parts: vec![part(a, true), part(b, false)] }], max_tokens: lesson::max_tokens_for(cfg, c.mode) };
+    let req = Req { system: lesson::system_parts(), messages: vec![Msg { role: "user", parts: vec![part(a, true), part(b, false)] }], max_tokens: lesson::max_tokens_for(cfg, c.mode), web: false };
 
     let started = Instant::now();
     let mut ttft: Option<u128> = None;

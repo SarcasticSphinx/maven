@@ -485,3 +485,14 @@ select.speed:hover { background: rgba(31,30,29,.06); }
 .keep-pill { position: absolute; left: 12px; top: 10px; z-index: 8; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 13px; border-radius: 14px; border: 1.5px solid #1f1d1b; background: #fbe4a6; color: #1f1d1b; font: 600 12.5px var(--font-ui); box-shadow: 0 2px 0 #1f1d1b; cursor: pointer; }
 .keep-pill:hover { background: #f8d97f; }
 .keep-pill.kept { background: #dff0d8; cursor: default; box-shadow: none; }
+
+/* Web pages a searched answer used: a small pill, opens into clickable links. */
+.sources { position: absolute; left: 12px; bottom: 10px; z-index: 6; display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 6px; max-width: min(420px, 80%); }
+.sources-pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 11px; border-radius: 13px; border: 1px solid rgba(31,29,27,.14); background: rgba(255,253,248,.95); color: #4a4540; font: 600 12px var(--font-ui); box-shadow: 0 2px 8px rgba(31,29,27,.06); cursor: pointer; }
+.sources-pill:hover, .sources.open .sources-pill { background: #fff; color: #1f1d1b; }
+.sources-list { display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: 12px; background: rgba(255,253,248,.97); backdrop-filter: blur(10px); border: 1px solid rgba(31,29,27,.1); box-shadow: 0 8px 24px rgba(31,29,27,.1); max-height: 220px; overflow: auto; width: 100%; }
+.source { display: grid; grid-template-columns: 18px 1fr; column-gap: 6px; text-align: left; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: #1f1d1b; font: 12.5px/1.35 var(--font-ui); cursor: pointer; }
+.source:hover { background: rgba(31,30,29,.06); }
+.source-no { grid-row: span 2; font-weight: 600; color: #8a837a; }
+.source-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-host { font-size: 11px; color: #8a837a; }
