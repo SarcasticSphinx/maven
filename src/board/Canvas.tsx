@@ -1442,7 +1442,7 @@ function PictureNode({ item, refFn }: { item: BoardItem; refFn: (el: HTMLElement
       .then((p) => {
         if (!live) return;
         setPic(p ?? null);
-        if (p) void emit("lesson:picture", { url: p.page, title: p.title, image: p.url, query, caption: item.text ?? "" }).catch(() => {});
+        if (p) void emit("lesson:picture", { url: p.page, title: p.title, image: p.url, query, caption: item.text ?? "", credit: p.credit }).catch(() => {});
       })
       .catch(() => live && setPic(null));
     return () => {
