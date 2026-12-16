@@ -427,12 +427,13 @@ pub fn usage_rows() -> Vec<UsageRow> {
     read("usage.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
-/// How long the teaching prompt should stay cached on OpenAI models: "12h" or
-/// "30m". A 12-hour write costs twice a 30-minute one (2.5x against 1.25x the
-/// input price), so it only pays when you come back after a break the same
-/// day. Replays your last two weeks of lessons under both lifetimes and picks
-/// the cheaper; with too little history, the 30-minute default.
-pub fn system_cache_ttl() -> &'static str {
+/// Whether caching the teaching prompt for 12 hours pays for you. Through
+/// OpenRouter, GPT-6.2 Sol's automatic cache bills the first, uncached request
+/// at the plain input price (seen in usage.jsonl), and a break of over 30
+/// minutes starts cold again. A 12-hour cache costs 2.5x the input price to
+/// write, once. This replays your last two weeks of lessons under both and
+/// says whether 12 hours is cheaper; with too little history, it isn't used.
+pub fn long_cache_pays() -> bool {
     let now = Utc::now();
     let times: Vec<i64> = usage_rows()
         .iter()
@@ -443,21 +444,21 @@ pub fn system_cache_ttl() -> &'static str {
         .filter(|t| now.signed_duration_since(*t).num_days() < 14)
         .map(|t| t.timestamp())
         .collect();
-    cache_ttl_for(&times)
+    long_cache_pays_for(&times)
 }
 
-/// The cheaper lifetime for lessons at these times (unix seconds, oldest first).
-pub fn cache_ttl_for(times: &[i64]) -> &'static str {
+/// For lessons at these times (unix seconds, oldest first).
+pub fn long_cache_pays_for(times: &[i64]) -> bool {
     if times.len() < 4 {
-        return "30m";
+        return false;
     }
-    let (mut writes_30m, mut writes_12h) = (0u32, 0u32);
+    let (mut cold_starts, mut writes_12h) = (0u32, 0u32);
     let (mut last, mut written_12h) = (i64::MIN / 2, i64::MIN / 2);
     for &t in times {
-        // A 30-minute cache lives on while you keep using it; a 12-hour one
+        // The automatic cache lives on while you keep using it; a 12-hour one
         // is counted from when it was written.
         if t - last > 30 * 60 {
-            writes_30m += 1;
+            cold_starts += 1;
         }
         if t - written_12h > 12 * 3600 {
             writes_12h += 1;
@@ -466,7 +467,7 @@ pub fn cache_ttl_for(times: &[i64]) -> &'static str {
         last = t;
     }
     // Ties go to 12h: same cost, and the first answer after a break is faster.
-    if writes_12h as f64 * 2.5 <= writes_30m as f64 * 1.25 { "12h" } else { "30m" }
+    writes_12h as f64 * 2.5 <= cold_starts as f64
 }
 
 pub fn month_spend() -> f64 {
@@ -610,29 +611,29 @@ pub fn set_key(provider: &str, key: &str) -> Result<()> {
 
 #[cfg(test)]
 mod cache_ttl_tests {
-    use super::cache_ttl_for;
+    use super::long_cache_pays_for;
 
     const MIN: i64 = 60;
     const HOUR: i64 = 3600;
     const DAY: i64 = 24 * HOUR;
 
     #[test]
-    fn one_sitting_a_day_keeps_the_cheap_30_minute_cache() {
+    fn one_sitting_a_day_keeps_automatic_caching() {
         // Every day: four questions a few minutes apart, then nothing until tomorrow.
         let times: Vec<i64> = (0..5).flat_map(|d| (0..4).map(move |i| d * DAY + i * 5 * MIN)).collect();
-        assert_eq!(cache_ttl_for(&times), "30m");
+        assert!(!long_cache_pays_for(&times));
     }
 
     #[test]
     fn coming_back_after_breaks_the_same_day_pays_for_12_hours() {
         // Every day: morning, after lunch and evening sessions.
         let times: Vec<i64> = (0..5).flat_map(|d| [0, 10 * MIN, 4 * HOUR, 4 * HOUR + 5 * MIN, 9 * HOUR].map(|o| d * DAY + o)).collect();
-        assert_eq!(cache_ttl_for(&times), "12h");
+        assert!(long_cache_pays_for(&times));
     }
 
     #[test]
     fn too_little_history_uses_the_default() {
-        assert_eq!(cache_ttl_for(&[]), "30m");
-        assert_eq!(cache_ttl_for(&[0, 2 * HOUR, 4 * HOUR]), "30m");
+        assert!(!long_cache_pays_for(&[]));
+        assert!(!long_cache_pays_for(&[0, 2 * HOUR, 4 * HOUR]));
     }
 }

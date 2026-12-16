@@ -193,13 +193,15 @@ pub async fn stream_until(
     } else {
         let mut messages = vec![];
         let has_image = req.messages.iter().any(|m| m.parts.iter().any(|p| p.image.is_some()));
-        let explicit = openai_explicit(model);
+        // Explicit 12-hour caching only when your habits make it pay (see
+        // store::long_cache_pays); otherwise OpenAI's automatic cache, whose
+        // first uncached request bills at the plain input price.
+        let explicit = openai_explicit(model) && store::long_cache_pays();
         if explicit {
-            // Only the marked prefixes are written to the cache: the teaching
-            // prompt for as long as it pays (see store::system_cache_ttl), the
-            // document for 30 minutes. The per-question tail is never written,
-            // so it bills at the plain input price instead of the write price.
-            let ttl = store::system_cache_ttl();
+            // Only the marked prefixes are written: the teaching prompt for 12
+            // hours, the document for 30 minutes. The per-question tail is never
+            // written, so it bills at the plain input price.
+            let ttl = "12h";
             let sys: Vec<Value> = req.system.iter().filter(|p| !p.text.trim().is_empty()).map(|p| oa_explicit(p, ttl)).collect();
             messages.push(json!({"role": "system", "content": sys}));
             for m in &req.messages {
@@ -234,12 +236,14 @@ pub async fn stream_until(
         if model.provider == "openrouter" {
             body["usage"] = json!({"include": true});
         }
-        if explicit {
-            body["prompt_cache_options"] = json!({"mode": "explicit", "ttl": "30m"});
+        if openai_explicit(model) {
             // The cache lives with one provider. Ask for OpenAI itself every
             // time (others only if it is down), so a break longer than
             // OpenRouter's one-hour sticky routing doesn't land on a cold copy.
             body["provider"] = json!({"order": ["openai"], "allow_fallbacks": true});
+        }
+        if explicit {
+            body["prompt_cache_options"] = json!({"mode": "explicit", "ttl": "30m"});
         }
         merge_extra(&mut body, &model.extra);
         let mut r = CLIENT.post(format!("{base}/chat/completions")).bearer_auth(key);
@@ -377,7 +381,7 @@ static EXPLICIT_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 fn check_explicit(model: &ModelDef, req: &Req, usage: &Usage) {
     let long = req.system.iter().map(|p| p.text.len()).sum::<usize>() > 8000;
     let counted = usage.input + usage.cache_read + usage.cache_write > 0;
-    if openai_explicit(model) && long && counted && !usage.stopped && usage.cache_read == 0 && usage.cache_write == 0 {
+    if openai_explicit(model) && store::long_cache_pays() && long && counted && !usage.stopped && usage.cache_read == 0 && usage.cache_write == 0 {
         eprintln!("[maven] {}: explicit cache breakpoints were ignored; using automatic caching", model.label);
         EXPLICIT_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
