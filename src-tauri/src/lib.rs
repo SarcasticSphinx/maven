@@ -1924,6 +1924,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory); // menu-bar app, no Dock icon
 
+            eprintln!("[maven] starting on {}", platform::Os::NAME);
             let handle = app.handle().clone();
             let h2 = handle.clone();
             let native = tauri::async_runtime::block_on(async move {
