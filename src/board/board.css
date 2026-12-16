@@ -420,3 +420,19 @@ select.speed:hover { background: rgba(31,30,29,.06); }
 @keyframes w-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes w-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 @keyframes w-bump { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-10px); } }
+
+/* ---- The board alone: no controls. Its top edge drags it and shows a × on hover. ---- */
+.topbar { position: absolute; top: 0; left: 0; right: 0; height: 30px; z-index: 20; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 0 12px; cursor: grab; }
+.card > .board { margin: 8px; }
+.x-close { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border: 0; border-radius: 50%; background: rgba(255, 253, 248, 0.94); color: #5f5a52; box-shadow: 0 1px 3px rgba(31, 29, 27, 0.2); opacity: 0; transform: translateY(-3px) scale(0.85); transition: opacity 0.16s ease, transform 0.16s ease, background 0.15s; cursor: pointer; }
+.topbar:hover .x-close, .x-close:focus-visible { opacity: 1; transform: none; }
+.x-close:hover { background: #fff; color: #1f1d1b; }
+.card.sheet .topbar { position: relative; height: 32px; flex-shrink: 0; justify-content: space-between; padding: 0 8px 0 14px; }
+.card.sheet .sheet-title { display: flex; align-items: center; gap: 8px; flex: 1; font-size: 13px; font-weight: 500; color: #7a746a; }
+.card.sheet > .board { margin: 0 8px 8px; }
+/* Which board is which: a faint number in the corner ("keep boards 1 and 3"). */
+.board-no { position: absolute; right: 12px; bottom: 7px; z-index: 6; font: 600 32px/1 var(--font-ui); color: #1f1d1b; opacity: 0.12; pointer-events: none; user-select: none; }
+/* After Maven asks whether to keep the boards. */
+.keep-pill { position: absolute; left: 12px; top: 10px; z-index: 8; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 13px; border-radius: 14px; border: 1.5px solid #1f1d1b; background: #fbe4a6; color: #1f1d1b; font: 600 12.5px var(--font-ui); box-shadow: 0 2px 0 #1f1d1b; cursor: pointer; }
+.keep-pill:hover { background: #f8d97f; }
+.keep-pill.kept { background: #dff0d8; cursor: default; box-shadow: none; }

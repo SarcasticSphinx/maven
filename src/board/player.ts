@@ -16,7 +16,7 @@ export type PlayerHooks = {
 };
 
 export class Player {
-  private gen = 0;
+  private gen: number;
   steps: Step[] = [];
   private applied = new Set<number>();
   current = -1; // index whose audio most recently started
@@ -31,8 +31,14 @@ export class Player {
   private quietTimer: number | undefined;
   private quietWaiting = false;
   private finishedFired = false;
+  /** Set aside for a question asked in the middle (see suspend()): steps still arrive, nothing plays. */
+  suspended = false;
+  private resumeFrom = 0;
 
-  constructor(private hooks: PlayerHooks) {}
+  /** genBase: where this player's utterance ids start, so two players never share one. */
+  constructor(private hooks: PlayerHooks, genBase = 0) {
+    this.gen = genBase;
+  }
 
   /** New lesson (or a new answer appended to the board). */
   reset() {
@@ -46,9 +52,68 @@ export class Player {
     this.speaking = false;
     this.finishedFired = false;
     this.quietWaiting = false;
+    this.suspended = false;
     window.clearTimeout(this.quietTimer);
     void api.native("stopSpeech");
     this.hooks.change();
+  }
+
+  /**
+   * The learner cut in with a question: stop talking where we are (the step
+   * being spoken will be said again from its start), keep everything drawn,
+   * and keep collecting the steps that are still arriving.
+   */
+  suspend() {
+    if (this.suspended || this.finishedFired) return;
+    this.suspended = true;
+    const mid = this.current >= 0 && this.ended < this.current;
+    this.resumeFrom = Math.max(0, mid ? this.current : this.current + 1);
+    this.gen++;
+    window.clearTimeout(this.quietTimer);
+    this.quietWaiting = false;
+    this.paused = false;
+    this.speaking = false;
+    void api.native("stopSpeech");
+    this.hooks.change();
+  }
+
+  /** Carry on after suspend(), from the step that was interrupted. */
+  unsuspend() {
+    if (!this.suspended) return;
+    this.suspended = false;
+    this.paused = false;
+    const from = this.resumeFrom;
+    this.gen++;
+    this.current = from - 1;
+    this.ended = from - 1;
+    if (from >= this.steps.length) {
+      // Nothing left to say (or it hasn't arrived yet): the next step plays as it comes.
+      this.quietWaiting = this.quiet;
+      this.checkFinished();
+    } else if (this.quiet) this.runQuiet(from);
+    else {
+      for (let i = from; i < this.steps.length; i++) {
+        if (this.steps[i].say?.trim()) this.speak(i);
+        else if (i === from) this.start(i);
+      }
+    }
+    this.hooks.change();
+  }
+
+  /** The learner moved on: this lesson won't carry on (nothing more is spoken). */
+  finishNow() {
+    this.suspended = false;
+    this.finishedFired = true;
+    this.speaking = false;
+    this.paused = false;
+    this.gen++;
+    window.clearTimeout(this.quietTimer);
+    this.hooks.change();
+  }
+
+  /** What has been taught so far: the steps up to and including the one being spoken. */
+  spokenSoFar() {
+    return this.steps.slice(0, Math.max(0, this.current + 1));
   }
 
   stop() {
@@ -62,6 +127,7 @@ export class Player {
   push(step: Step) {
     this.steps.push(step);
     const i = this.steps.length - 1;
+    if (this.suspended) return;
     if (this.quiet) {
       if (this.quietWaiting && !this.paused) this.runQuiet(i);
       else if (i === 0 && !this.paused) this.runQuiet(0);
@@ -135,7 +201,7 @@ export class Player {
   }
 
   private checkFinished() {
-    if (this.finishedFired || !this.streamDone) return;
+    if (this.finishedFired || !this.streamDone || this.suspended) return;
     const last = this.steps.length - 1;
     if (last < 0 || (this.ended >= last && this.current >= last)) {
       this.finishedFired = true;

@@ -57,7 +57,8 @@ type Job =
   | { kind: "stroke"; el: SVGGeometryElement; len: number; start: number; dur: number; tip: SVGElement | null; done?: () => void }
   | { kind: "fill"; el: SVGElement; start: number; dur: number }
   | { kind: "fade"; el: SVGElement | HTMLElement; start: number; dur: number }
-  | { kind: "clip"; el: HTMLElement; start: number; dur: number };
+  | { kind: "clip"; el: HTMLElement; start: number; dur: number }
+  | { kind: "pop"; el: HTMLElement; start: number; dur: number; from: number };
 
 const jobs: Job[] = [];
 let looping = false;
@@ -65,6 +66,11 @@ let lastTick = 0;
 /** Maven is paused: nothing on the timeline moves until it carries on (see holdDrawing). */
 let heldAt: number | null = null;
 const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+/** A little overshoot at the end: things land with a bounce. */
+const backOut = (t: number) => {
+  const c = 1.55;
+  return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2);
+};
 
 function finalize(j: Job) {
   if (j.kind === "stroke") {
@@ -73,7 +79,10 @@ function finalize(j: Job) {
     j.done?.();
   } else if (j.kind === "fill") j.el.setAttribute("fill-opacity", "1");
   else if (j.kind === "fade") j.el.style.opacity = "";
-  else j.el.style.clipPath = "";
+  else if (j.kind === "pop") {
+    j.el.style.opacity = "";
+    j.el.style.scale = "";
+  } else j.el.style.clipPath = "";
 }
 
 function tick() {
@@ -105,7 +114,10 @@ function tick() {
       if (j.tip && (!tipJob || j.start > tipJob.start)) tipJob = j;
     } else if (j.kind === "fill") j.el.setAttribute("fill-opacity", String(k));
     else if (j.kind === "fade") j.el.style.opacity = String(k);
-    else j.el.style.clipPath = `inset(-8px ${(1 - k) * 100}% -8px 0)`;
+    else if (j.kind === "pop") {
+      j.el.style.opacity = String(Math.min(1, t * 2.4));
+      j.el.style.scale = String(j.from + (1 - j.from) * backOut(t));
+    } else j.el.style.clipPath = `inset(-8px ${(1 - k) * 100}% -8px 0)`;
   }
   // The pen tip sits on the end of whatever is being drawn right now.
   for (const tip of tips) {
@@ -279,6 +291,23 @@ export function fadeIn(pen: Pen, el: SVGElement | HTMLElement, ms = 160) {
   const [start, dur] = pen.slot(ms);
   el.style.opacity = "0";
   push({ kind: "fade", el, start, dur });
+}
+
+/**
+ * Scale up into place (with a small bounce): for whatever appears on the board
+ * without being drawn by the pen (widgets, 3D scenes, icons, cards, text).
+ * Takes its own slot on the pen's timeline.
+ */
+export function popIn(pen: Pen, el: HTMLElement, ms = 340, from = 0.6) {
+  const [start, dur] = pen.slot(ms);
+  popAt(el, start, dur, from);
+}
+
+/** Scale up starting at an absolute time, without taking the pen's time (it rides along with other work). */
+export function popAt(el: HTMLElement, start: number, dur = 380, from = 0.6) {
+  el.style.opacity = "0";
+  el.style.scale = String(from);
+  push({ kind: "pop", el, start, dur, from });
 }
 
 function fillIn(el: SVGElement, at: number, ms = 140) {

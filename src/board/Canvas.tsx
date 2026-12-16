@@ -14,9 +14,9 @@
 
 import { toPng } from "html-to-image";
 import katex from "katex";
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, forwardRef, type ReactNode, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BoardItem } from "../lib/api";
-import { Pen, boardFontsReady, drawGroup, drawShape, fadeIn, finishAll, holdDrawing, makeTip, pillLabel, pillWidth, reveal, revealIn, stroke, typeHtml } from "./pen";
+import { Pen, boardFontsReady, drawGroup, drawShape, fadeIn, finishAll, holdDrawing, makeTip, pillLabel, pillWidth, popAt, popIn, reveal, revealIn, stroke, typeHtml } from "./pen";
 import { CYCLE, FILLS, INK, PAPER, PATTERN_DEFS, RULE, SHAPE_PADDING, STROKES, fillStyleOf, isShape, outlineKind, roundRect, shapeArt, type Shape } from "./shapes";
 import { findIcon } from "./icons";
 import type { Model3D } from "./model3d";
@@ -27,6 +27,7 @@ import { stillObject } from "./iso/still";
 import { cardSize, modelFrom, solve } from "./iso/solve";
 import { describe as describeScene, type SceneIn } from "./iso/spec";
 import { buildPlot, describeGraph, PLOT_H, PLOT_W, type GraphSpec } from "./plot";
+import { normalizeItem } from "./normalize";
 import { describeWidget, mergeWidget, Sliders, slidersOf, useParams, WIDGET_TYPES, WidgetNode } from "./widgets/Widgets";
 import { describeStructure, type StructSpec } from "./widgets/structure";
 
@@ -38,6 +39,7 @@ const FRAME_W = 440;
 const FRAME_GAP = 170;
 const FRAME_TOP = 60;
 const DECOR_TYPES = new Set(["circle", "arrow", "underline", "cross_out", "highlight", "check", "mark", "group", "focus3d"]);
+export const KNOWN_TYPES = new Set([...NODE_TYPES, ...DECOR_TYPES, "frame", "clear"]);
 
 // Layout, in board units (1 unit = 1 px at 100% zoom).
 const WIDTH = 600; // preferred content width before wrapping to a new row
@@ -157,8 +159,15 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
   useImperativeHandle(ref, () => ({
     add(newItems) {
       let next = [...itemsRef.current];
-      for (const raw of newItems) {
-        if (!raw || typeof raw !== "object" || !raw.type) continue;
+      for (const given of newItems) {
+        if (given && typeof given === "object" && given.type === "clear") {
+          next = [];
+          wipe();
+          continue;
+        }
+        // Repaired where the meaning is clear (a "node" is a box, "latex" a formula…).
+        const raw = normalizeItem(given, KNOWN_TYPES);
+        if (!raw) continue;
         if (raw.type === "clear") {
           next = [];
           wipe();
@@ -712,11 +721,12 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           // The little object (or tile) pops in, then its name appears.
           drawn.current.add(id);
           const art = el.querySelector<HTMLElement>(".icon-art, .icon-tile");
-          if (!restored.current.has(id) && art) fadeIn(P, art, 240);
+          if (!restored.current.has(id) && art) popIn(P, art, 320, 0.4);
         } else if (it.type === "code" && !drawn.current.has(id)) {
           drawn.current.add(id);
           if (!restored.current.has(id)) {
             const head = el.querySelector<HTMLElement>(".code-head");
+            popAt(el, performance.now() + P.busyFor, 360, 0.82);
             if (head) fadeIn(P, head, 140);
             el.querySelectorAll<HTMLElement>(".ln").forEach((ln) => revealIn(P, ln, Math.min(900, 160 + (ln.textContent?.length ?? 0) * 14)));
             const note = el.querySelector<HTMLElement>(".code-note");
@@ -732,7 +742,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           const done = restored.current.has(id) ? Infinity : seqDone.current.get(id) ?? 0;
           const fresh = done === 0;
           if (fresh) {
-            el.querySelectorAll<HTMLElement>(".seq-actor").forEach((a) => fadeIn(P, a, 200));
+            el.querySelectorAll<HTMLElement>(".seq-actor").forEach((a) => popIn(P, a, 260, 0.5));
             const cap = el.querySelector<HTMLElement>(".graph-label");
             if (cap) typeHtml(P, cap);
           }
@@ -755,6 +765,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           const instantly = restored.current.has(id);
           const n = sceneSteps(it).reduce((s, st) => s + (Array.isArray(st.nodes) ? st.nodes.length : 0), 0) || 3;
           const [at] = instantly ? [performance.now()] : P.slot(700 + Math.min(12, n) * 130);
+          if (!instantly) popAt(el, at, 460, 0.72);
           setTimeout(
             () =>
               whenPlaying(() => {
@@ -770,6 +781,8 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           written.current.add(id);
           const instantly = restored.current.has(id);
           const [at] = instantly ? [performance.now()] : P.slot(650);
+          // Widgets have no pen strokes of their own: they scale up into place.
+          if (!instantly) popAt(el, at, 440, 0.6);
           setTimeout(
             () =>
               whenPlaying(() => {
@@ -785,6 +798,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           const host = el.querySelector<HTMLDivElement & { __m3d?: Model3D }>(".m3d");
           const instantly = restored.current.has(id);
           const [at] = instantly ? [performance.now()] : P.slot(900 + (it.objects?.length ?? 0) * 140);
+          if (!instantly) popAt(el, at, 460, 0.72);
           setTimeout(
             () =>
               whenPlaying(() => {
@@ -798,6 +812,8 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
         // Then the words, at reading pace.
         if (!written.current.has(id)) {
           written.current.add(id);
+          // Words and formulas have no outline to draw: they scale up as they are written.
+          if ((it.type === "write" || it.type === "formula") && !restored.current.has(id)) popAt(el, performance.now() + P.busyFor, 340, 0.78);
           if (it.type === "formula") reveal(P, el);
           else if (it.type === "icon") {
             const name = el.querySelector<HTMLElement>(".icon-label");
@@ -982,7 +998,9 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
         <svg className="layer frames" ref={frames} width="1" height="1" />
         <svg className="layer back" ref={back} width="1" height="1" />
         {nodes.map((it) => (
-          <Node key={it.id} item={it} onAsk={onAsk} refFn={(el) => (el ? nodeEls.current.set(it.id!, el) : nodeEls.current.delete(it.id!))} />
+          <NodeGuard key={it.id} item={it}>
+            <Node item={it} onAsk={onAsk} refFn={(el) => (el ? nodeEls.current.set(it.id!, el) : nodeEls.current.delete(it.id!))} />
+          </NodeGuard>
         ))}
         <svg className="layer front" ref={front} width="1" height="1" />
       </div>
@@ -1173,6 +1191,27 @@ function drawPlot(s: SVGSVGElement, item: BoardItem) {
     if (mk.label) words(names, mk.label.text, mk.label.x, mk.label.y, mk.label.anchor, "g-name", colour(mk.color, STROKES.gray)).setAttribute("data-for", `m:${mk.label.text ?? k}`);
   });
   if (m.errors.length && !m.series.length) words(s, `couldn't plot: ${m.errors[0]}`, (x0 + x1) / 2, (y0 + y1) / 2, "middle", "g-error");
+}
+
+/**
+ * One drawing that fails (a widget given data it can't use) must not take the
+ * whole board down with it: it is left out and everything else stays.
+ */
+class NodeGuard extends Component<{ item: BoardItem; children: ReactNode }, { failed: string | null }> {
+  state = { failed: null as string | null };
+  static getDerivedStateFromError(e: unknown) {
+    return { failed: String(e) };
+  }
+  componentDidCatch(e: unknown) {
+    console.warn(`board item "${this.props.item.id}" (${this.props.item.type}) failed to draw:`, e);
+  }
+  componentDidUpdate(prev: { item: BoardItem }) {
+    // Sent again (a new state of the same item): try drawing it again.
+    if (this.state.failed && prev.item !== this.props.item) this.setState({ failed: null });
+  }
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
 }
 
 function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: (it: BoardItem, at?: AskAt) => void }) {

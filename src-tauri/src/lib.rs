@@ -37,6 +37,8 @@ pub struct AppState {
     pub settings: parking_lot::RwLock<store::Settings>,
     keys: parking_lot::Mutex<HashMap<String, Option<String>>>,
     lesson_task: parking_lot::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// A question asked in the middle of a lesson, answered while that lesson waits.
+    aside_task: parking_lot::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     capturing: AtomicBool,
     pub ocr_ready: AtomicBool,
     annot_gen: AtomicU64,
@@ -214,6 +216,22 @@ fn hide_main_board(app: AppHandle) {
     sheets::hide_main(&app);
 }
 
+/// A lesson is on screen or being spoken (the board says so): the hotkey cuts in instead of starting over.
+static LESSON_LIVE: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn lesson_live(on: bool) {
+    LESSON_LIVE.store(on, Ordering::SeqCst);
+}
+
+/// Close one extra board by its window label (Maven closing a board you asked it to close).
+#[tauri::command]
+fn close_sheet_label(app: AppHandle, label: String) {
+    if label.starts_with("sheet-") {
+        sheets::close_one(&app, &label);
+    }
+}
+
 #[tauri::command]
 fn close_sheets(app: AppHandle) {
     sheets::close_all(&app);
@@ -275,6 +293,21 @@ async fn on_hotkey(app: AppHandle) {
     if front_pid == std::process::id() as u64 && board.is_visible().unwrap_or(false) {
         // Nothing selected there: the board asks a follow-up by voice (held: until let go).
         let _ = board.emit("board:drill", json!({"held": KEY_HELD.load(Ordering::SeqCst)}));
+        return;
+    }
+
+    // A lesson is on (its boards are up, or Maven is talking): pressing the
+    // hotkey again cuts in with a question. The lesson pauses where it is, the
+    // question is answered on a board of its own, then the lesson carries on.
+    // Whatever is newly selected in the app in front goes with the question, so
+    // Maven can tell a question about the lesson from a new topic.
+    if (board.is_visible().unwrap_or(false) && LESSON_LIVE.load(Ordering::SeqCst)) || sheets::any_open() {
+        let held = KEY_HELD.load(Ordering::SeqCst);
+        let lesson_sel = state.session.lock().as_ref().map(|s| s.selection.trim().to_string()).unwrap_or_default();
+        let cap = native.call("capture", json!({"clipboard": false, "pid": front_pid}), 600).await.unwrap_or_default();
+        let fresh = cap["selection"].as_str().unwrap_or("").trim().to_string();
+        let selected = if fresh.is_empty() || fresh == lesson_sel { None } else { Some(fresh.chars().take(1500).collect::<String>()) };
+        let _ = board.emit("board:interrupt", json!({"held": held, "selected": selected, "app": front["name"]}));
         return;
     }
 
@@ -972,14 +1005,26 @@ fn cancel_running(state: &AppState) {
     if let Some(h) = state.lesson_task.lock().take() {
         h.abort();
     }
+    if let Some(h) = state.aside_task.lock().take() {
+        h.abort();
+    }
 }
 
 fn start_lesson_inner(app: &AppHandle, args: LessonArgs) -> String {
     let state = app.state::<AppState>();
-    cancel_running(&state);
-    let id = format!("L{}", chrono::Utc::now().timestamp_millis());
+    let aside = args.aside;
+    // A question cut in mid-lesson runs beside the lesson (which keeps arriving);
+    // anything else replaces whatever was running.
+    if aside {
+        if let Some(h) = state.aside_task.lock().take() {
+            h.abort();
+        }
+    } else {
+        cancel_running(&state);
+    }
+    let id = format!("{}{}", if aside { "A" } else { "L" }, chrono::Utc::now().timestamp_millis());
     let h = tauri::async_runtime::spawn(lesson::run_lesson(app.clone(), id.clone(), args));
-    *state.lesson_task.lock() = Some(h);
+    *if aside { &state.aside_task } else { &state.lesson_task }.lock() = Some(h);
     id
 }
 
@@ -1038,6 +1083,7 @@ async fn close_board(app: AppHandle, keep_marks: Option<bool>) {
     }
     let _ = app.global_shortcut().unregister(esc_shortcut());
     sheets::BOARD_SHOWN.store(false, Ordering::SeqCst);
+    LESSON_LIVE.store(false, Ordering::SeqCst);
     sheets::close_all(&app);
     if let Some(b) = app.get_webview_window("board") {
         let _ = b.hide();
@@ -1669,6 +1715,7 @@ pub fn run() {
             settings: parking_lot::RwLock::new(settings.clone()),
             keys: Default::default(),
             lesson_task: Default::default(),
+            aside_task: Default::default(),
             capturing: AtomicBool::new(false),
             ocr_ready: AtomicBool::new(false),
             annot_gen: AtomicU64::new(0),
@@ -1678,7 +1725,7 @@ pub fn run() {
             lasso: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
-            start_lesson, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheets, set_wires, hide_main_board, native_call, annotate,
+            start_lesson, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheet_label, lesson_live, close_sheets, set_wires, hide_main_board, native_call, annotate,
             clear_annotations, keep, get_settings, save_settings, get_models, key_status, set_key,
             spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url,
             open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,

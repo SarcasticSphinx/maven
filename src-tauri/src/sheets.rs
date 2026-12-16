@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-pub const COUNT: usize = 4;
+pub const COUNT: usize = 6;
 const SHEET_W: f64 = 440.0;
 const SHEET_H: f64 = 400.0;
 
@@ -153,10 +153,17 @@ pub fn hide_main(app: &AppHandle) {
     refresh_wires(app, false);
 }
 
+pub fn any_open() -> bool {
+    !OPEN.lock().is_empty()
+}
+
 pub fn close_one(app: &AppHandle, label: &str) {
     if let Some(w) = app.get_webview_window(label) {
+        let _ = w.emit_to(label, "sheet:close", json!({"to": label}));
         let _ = w.hide();
     }
+    // The main board forgets what was on it, so its window can be used again.
+    let _ = app.emit_to("board", "board:sheet-closed", json!({"label": label}));
     OPEN.lock().retain(|l| l != label);
     WIRES.lock().retain(|w| w.from != label && w.to != label);
     refresh_wires(app, false);

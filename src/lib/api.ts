@@ -149,7 +149,10 @@ export const api = {
     where_text?: string;
     focus?: string; // what the learner said they want (e.g. "visualize the handshake")
     clarified?: boolean; // answers Maven's clarifying question
+    aside?: boolean; // asked in the middle of a lesson: runs beside it, the lesson waits
   }) => invoke<string>("start_lesson", { args }),
+  /** A lesson is on (the hotkey then cuts in with a question instead of starting over). */
+  lessonLive: (on: boolean) => invoke("lesson_live", { on }),
   cancelLesson: () => invoke("cancel_lesson"),
   closeBoard: (keepMarks = false) => invoke("close_board", { keepMarks }),
   revealBoard: () => invoke("reveal_board"),
@@ -158,6 +161,7 @@ export const api = {
   growSheet: (width: number, height: number) => invoke("grow_sheet", { width, height }),
   closeSheet: () => invoke("close_sheet"),
   closeSheets: () => invoke("close_sheets"),
+  closeSheetLabel: (label: string) => invoke("close_sheet_label", { label }),
   hideMainBoard: () => invoke("hide_main_board"),
   setWires: (wires: { from: string; to: string; text?: string; color?: string }[]) => invoke("set_wires", { wires }),
   focusBoard: () => invoke("focus_board"),

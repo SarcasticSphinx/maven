@@ -104,8 +104,10 @@ function resumeSpeech() {
       if (args.cmd === "resumeSpeech") resumeSpeech();
       if (args.cmd === "listen" && !(window as any).__noAutoTalk) {
         // Pretend the learner asks a follow-up out loud.
-        const said = ["why", "why is the", "why is the token", "why is the token secret?"];
         const w = window as any;
+        // __said: what the learner says next (a list of growing partials), used once.
+        const said: string[] = w.__said ?? ["why", "why is the", "why is the token", "why is the token secret?"];
+        w.__said = undefined;
         const sid = args.args?.sid;
         w.__listenTimers = said.map((t, i) => setTimeout(() => emit("native", { event: "listen_partial", text: t, sid }), 700 + i * 380));
         w.__listenTimers.push(setTimeout(() => emit("native", { event: "listen_end", text: said[said.length - 1], reason: "pause", sid }), 700 + said.length * 380 + 900));
@@ -123,6 +125,23 @@ function resumeSpeech() {
     }
     if (cmd === "learning_check") return null;
     if (cmd === "start_lesson") {
+      // A question asked mid-lesson: answered beside the lesson, on its own board.
+      if (args.args?.aside) {
+        const id = `A${Date.now()}`;
+        const q = String(args.args?.question ?? "");
+        (window as any).__lastAside = q;
+        setTimeout(() => {
+          emit("lesson:start", { id, aside: true, mode: "question", selection: "", model: "Claude Haiku 5.5" });
+          const steps = [
+            { say: "Good question. The token is a random secret the shop puts in its own form.", board: [{ type: "node", id: `${id}a`, label: "Shop form", color: "green" }, { type: "write", id: `${id}b`, text: "token = random, per session" }] },
+            { say: "The attacker's page can't read it, so its forged request arrives without it.", board: [{ type: "box", id: `${id}c`, text: "Forged request", color: "red" }, { type: "arrow", from: `${id}c`, to: `${id}a`, text: "no token: rejected" }] },
+            { say: "Back to where we were." },
+          ];
+          steps.forEach((step, index) => setTimeout(() => emit("lesson:step", { id, aside: true, index, step }), 150 + index * 150));
+          setTimeout(() => emit("lesson:done", { id, aside: true, cost: 0.001, about: (window as any).__about ?? "lesson" }), 700);
+        }, ANSWER_MS);
+        return id;
+      }
       // A click on a drawing: answer about that part (as the real model would), not the canned demo.
       const clicked = /I clicked "([^"]+)"/.exec(args.args?.question ?? "")?.[1];
       if (args.args?.mode === "question" && clicked) {
@@ -155,6 +174,8 @@ const STEPS = [
 
 let lessonId = "";
 let stepIndex = 0;
+// Dev-only: press the hotkey again mid-lesson (what you then say is __said, or the default question).
+(window as unknown as { __interrupt: (selected?: string) => void }).__interrupt = (selected) => emit("board:interrupt", { held: false, selected });
 // Dev-only hook for trying board layouts: __mavenStep({ say, board: [...] }) in the console.
 (window as unknown as { __mavenStep: (step: unknown) => void }).__mavenStep = (step) =>
   emit("lesson:step", { id: lessonId, index: stepIndex++, step });

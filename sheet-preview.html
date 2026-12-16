@@ -9,7 +9,7 @@
       import "/src/board/sheet-main.tsx";
       setTimeout(() => {
         const emit = window.__mavenEmitEvent;
-        emit("sheet:open", { to: "sheet-0", title: "1 · The trap", color: "red" });
+        emit("sheet:open", { to: "sheet-0", title: "The trap", color: "red", number: 3 });
         emit("sheet:add", { to: "sheet-0", items: [
           { type: "icon", id: "atk", icon: "venetian-mask", text: "evil.com", color: "red" },
           { type: "icon", id: "you", icon: "laptop", text: "your browser", color: "blue" },

@@ -449,13 +449,17 @@ pub struct LessonArgs {
     pub focus: Option<String>,
     /// This lesson answers Maven's own clarifying question: don't second-guess the words again.
     pub clarified: bool,
+    /// Asked in the middle of another lesson: runs beside it instead of replacing it.
+    pub aside: bool,
 }
 
 pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     let state = app.state::<AppState>();
     let started = Instant::now();
+    // A question asked in the middle of a lesson: answered beside it, the lesson waits.
+    let aside = args.aside;
     let Some(session) = state.session.lock().clone() else {
-        let _ = app.emit("lesson:done", json!({"id": id, "error": "Select some text and press the hotkey first."}));
+        let _ = app.emit("lesson:done", json!({"id": id, "aside": aside, "error": "Select some text and press the hotkey first."}));
         return;
     };
     let mode = if args.mode.is_empty() { "quick".to_string() } else { args.mode.clone() };
@@ -473,7 +477,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     let route = match route(&state, &mode) {
         Ok(r) => r,
         Err(e) => {
-            let _ = app.emit("lesson:done", json!({"id": id, "error": e.to_string()}));
+            let _ = app.emit("lesson:done", json!({"id": id, "aside": aside, "error": e.to_string()}));
             return;
         }
     };
@@ -544,7 +548,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
 
     let _ = app.emit(
         "lesson:start",
-        json!({"id": id, "mode": mode, "selection": selection, "focus": args.focus, "model": route.model.label, "note": route.note,
+        json!({"id": id, "aside": aside, "mode": mode, "selection": selection, "focus": args.focus, "model": route.model.label, "note": route.note,
                "source": session.source, "title": session.title, "location": session.location}),
     );
 
@@ -554,6 +558,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     let app2 = app.clone();
     let id2 = id.clone();
     let mut raw = String::new();
+    let mut about: Option<String> = None;
     // The harness: the plan line says how much to draw (and the lesson is held
     // to it); a clarifying question before any teaching stops the lesson there.
     let mut gate = Gate::new(&mode);
@@ -562,13 +567,19 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     let result = llm::stream_until(&cfg, &route.model, &route.api_key, &req, |t| {
         raw.push_str(t);
         for obj in scanner.push(t) {
+            // The plan line says whether a question cut in mid-lesson is about that lesson.
+            if about.is_none() {
+                if let Some(a) = obj.get("about").and_then(Value::as_str) {
+                    about = Some(a.trim().to_lowercase());
+                }
+            }
             for act in gate.feed(obj, lesson_steps) {
                 ttft.get_or_insert(started.elapsed().as_millis());
                 let step = match act {
                     Act::Step(s) => s,
                     Act::Ask(c) => harness::ask_step(&c),
                 };
-                let _ = app2.emit("lesson:step", json!({"id": id2, "index": index, "step": step}));
+                let _ = app2.emit("lesson:step", json!({"id": id2, "aside": aside, "index": index, "step": step}));
                 index += 1;
             }
             if gate.closed() {
@@ -597,7 +608,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     if index == 0 && result.is_ok() {
         for say in prose_steps(&raw) {
             ttft.get_or_insert(started.elapsed().as_millis());
-            let _ = app.emit("lesson:step", json!({"id": id, "index": index, "step": {"say": say}}));
+            let _ = app.emit("lesson:step", json!({"id": id, "aside": aside, "index": index, "step": {"say": say}}));
             index += 1;
         }
     }
@@ -631,9 +642,9 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
             });
             let _ = app.emit(
                 "lesson:done",
-                json!({"id": id, "cost": c, "ttft_ms": ttft, "total_ms": total, "usage": usage,
+                json!({"id": id, "aside": aside, "cost": c, "ttft_ms": ttft, "total_ms": total, "usage": usage,
                        "steps": index, "spend": store::month_spend(), "cap": state.settings.read().monthly_cap,
-                       "draw": planned.map(|d| d.as_str()), "clarify": clarify,
+                       "draw": planned.map(|d| d.as_str()), "clarify": clarify, "about": about,
                        "error": if index == 0 { Some("The model answered, but not in the lesson format. Try again or switch model.") } else { None }}),
             );
             if asked.is_none() {
@@ -642,7 +653,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
             }
         }
         Err(e) => {
-            let _ = app.emit("lesson:done", json!({"id": id, "error": e.to_string()}));
+            let _ = app.emit("lesson:done", json!({"id": id, "aside": aside, "error": e.to_string()}));
         }
     }
 

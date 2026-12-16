@@ -6,8 +6,8 @@
 
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { X } from "lucide-react";
-import { AnimatePresence, useAnimate } from "motion/react";
+import { Check, X } from "lucide-react";
+import { AnimatePresence, motion, useAnimate } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, on, type BoardItem } from "../lib/api";
 import { useDictation } from "../lib/dictation";
@@ -30,6 +30,15 @@ export function Sheet() {
   const [scope, animate] = useAnimate();
   const [title, setTitle] = useState("");
   const [color, setColor] = useState("blue");
+  // Its number (faint, in the corner) and, once Maven asks, a Keep button.
+  const [number, setNumber] = useState<number | null>(null);
+  const [offer, setOffer] = useState(false);
+  const [kept, setKept] = useState(false);
+  const keepIt = async () => {
+    if (kept) return;
+    const png = await canvas.current?.snapshot().catch(() => undefined);
+    void emitTo("board", "board:sheet-keep", { label: me, png, title }).catch(() => {});
+  };
   const growing = useRef(false);
   const pending = useRef<BoardItem[]>([]);
   // The chat bubble on a clicked part (the main board answers; it says when it starts).
@@ -100,9 +109,12 @@ export function Sheet() {
 
   useEffect(() => {
     const subs = [
-      on<{ to: string; title?: string; color?: string }>("sheet:open", (p) => {
+      on<{ to: string; title?: string; color?: string; number?: number; offerKeep?: boolean }>("sheet:open", (p) => {
         if (p.to !== me) return;
         setTitle(p.title ?? "");
+        setNumber(p.number ?? null);
+        setOffer(!!p.offerKeep);
+        setKept(false);
         setColor(p.color && STROKES[p.color] ? p.color : "blue");
         canvas.current?.clear();
         pending.current = [];
@@ -119,6 +131,16 @@ export function Sheet() {
         setTimeout(flush, 1200);
       }),
       on<{ to: string; title?: string }>("sheet:title", (p) => p.to === me && setTitle(p.title ?? "")),
+      on<{ to: string; on: boolean }>("sheet:offer-keep", (p) => p.to === me && setOffer(!!p.on)),
+      on<{ to: string }>("sheet:kept", (p) => p.to === me && setKept(true)),
+      // The main board saves this board as a note: send it the picture.
+      on<{ to: string; req: string }>("sheet:snap", (p) => {
+        if (p.to !== me) return;
+        void (canvas.current?.snapshot() ?? Promise.resolve(undefined))
+          .catch(() => undefined)
+          .then((png) => emitTo("board", "board:sheet-png", { req: p.req, png }))
+          .catch(() => {});
+      }),
       // The answer to this board's question has started: the pulse and the bubble go.
       on<{ to: string }>("sheet:part-done", (p) => {
         if (p.to !== me) return;
@@ -135,6 +157,9 @@ export function Sheet() {
       on<{ to: string }>("sheet:close", (p) => {
         if (p.to !== me) return;
         setPart(null);
+        setOffer(false);
+        setKept(false);
+        setNumber(null);
         canvas.current?.clear();
         pending.current = [];
         const el = scope.current as HTMLElement | null;
@@ -160,13 +185,13 @@ export function Sheet() {
 
   return (
     <div className="card sheet" ref={scope}>
-      <header className="sheet-head" data-tauri-drag-region>
-        <span className="sheet-dot" style={{ background: STROKES[color] }} data-tauri-drag-region />
+      <header className="topbar" data-tauri-drag-region>
         <span className="sheet-title" data-tauri-drag-region>
+          <span className="sheet-dot" style={{ background: STROKES[color] }} data-tauri-drag-region />
           {title}
         </span>
         <button
-          className="sheet-close"
+          className="x-close"
           title="Close this board (⌘-click closes all boards)"
           onClick={(e) => {
             // ⌘-click: close every board; a plain click closes only this one.
@@ -174,11 +199,29 @@ export function Sheet() {
             else void api.closeSheet().catch(() => {});
           }}
         >
-          <X size={15} />
+          <X size={14} />
         </button>
       </header>
       <div className="board" ref={boardEl}>
         <Canvas ref={canvas} onGrow={(w, h) => void api.growSheet(w, h).catch(() => {})} onAsk={openPart} />
+        {number != null && <div className="board-no">{number}</div>}
+        <AnimatePresence>
+          {offer && (
+            <motion.button
+              key="keep"
+              className={`keep-pill${kept ? " kept" : ""}`}
+              initial={{ opacity: 0, scale: 0.6 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.8 }}
+              transition={{ type: "spring", stiffness: 320, damping: 26 }}
+              disabled={kept}
+              onClick={() => void keepIt()}
+            >
+              {kept ? <Check size={13} /> : null}
+              {kept ? "Kept" : "Keep"}
+            </motion.button>
+          )}
+        </AnimatePresence>
         <AnimatePresence>
           {part && (
             <PartChat

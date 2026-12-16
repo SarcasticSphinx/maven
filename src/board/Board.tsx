@@ -14,12 +14,15 @@ import {
   Volume2,
   VolumeX,
   X,
+  Check,
 } from "lucide-react";
 import { AnimatePresence, motion, useAnimate, type Transition } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, applyTheme, hotkeyLabel, on, type BoardItem, type Clarify, type Settings, type Step } from "../lib/api";
 import { Mark } from "../lib/Mark";
-import { Canvas, askName, askWhere, type AskAt, type CanvasHandle } from "./Canvas";
+import { Canvas, KNOWN_TYPES, askName, askWhere, type AskAt, type CanvasHandle } from "./Canvas";
+import { normalizeItem } from "./normalize";
+import { parseBoardsCommand, type BoardsCommand } from "./boardsVoice";
 import { Key } from "./Key";
 import { PartChat, partTitle, type PartAsk } from "./PartChat";
 import { loadCustom } from "./iso/custom";
@@ -40,6 +43,10 @@ type Phase = "idle" | "capturing" | "context" | "lesson" | "empty" | "error" | "
 type Status = { model?: string; cost?: number; ttft?: number | null; spend?: number; cap?: number; note?: string | null; source?: string; title?: string };
 
 const SPEEDS = [0.8, 0.9, 1, 1.1, 1.25, 1.5];
+/** Extra board windows (src-tauri/src/sheets.rs COUNT). */
+const SHEET_COUNT = 6;
+const YES = /^\W*(yes|yeah|yep|yup|sure|ok(ay)?|go on|go ahead|continue|carry on|please|let'?s|sounds good|back to)\b/i;
+const NO = /^\W*(no|nope|nah|stop|that'?s (all|enough|it)|i'?m (good|done)|done|never mind|leave it)\b/i;
 const SPRING: Transition = { type: "spring", stiffness: 320, damping: 34 };
 const pop = { initial: { opacity: 0, y: 8, scale: 0.96 }, animate: { opacity: 1, y: 0, scale: 1 }, exit: { opacity: 0, y: 6, scale: 0.97 }, transition: SPRING };
 const short = (s: string, n = 34) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
@@ -125,6 +132,32 @@ export function Board() {
     setClarifyState(c);
   };
 
+  // A question asked in the middle of a lesson (the hotkey again, a clicked
+  // part, talking over Maven): the lesson is set aside where it is, the
+  // question gets its own answer on a board of its own, then the lesson carries on.
+  const asideId = useRef<string | null>(null);
+  const asidePending = useRef(false);
+  const asideDetail = useRef<{ id: string; title: string; made: boolean } | null>(null);
+  const asideInfo = useRef<{ q: string; about?: string; clarify?: string } | null>(null);
+  const interrupted = useRef(false);
+  const asideN = useRef(0);
+  // Every board gets a number as it appears (the main board too), shown faintly in its corner.
+  const boardNo = useRef(0);
+  const [mainNo, setMainNoState] = useState<number | null>(null);
+  const mainNoRef = useRef<number | null>(null);
+  const setMainNo = (n: number | null) => {
+    mainNoRef.current = n;
+    setMainNoState(n);
+  };
+  const sheetNo = useRef(new Map<string, number>());
+  // End of the lesson: Maven asked whether to keep any boards (it never closes one by itself).
+  const [offerKeep, setOfferKeep] = useState(false);
+  const [mainKept, setMainKept] = useState(false);
+  const endAsked = useRef(false);
+  // A line Maven says on its own (outside a lesson), and what follows once it's said.
+  const afterSpeech = useRef<{ uid: string; fn: () => void } | null>(null);
+  const snaps = useRef(new Map<string, (png?: string) => void>());
+
   const pushTranscript = (e: Entry) => {
     transcriptRef.current = [...transcriptRef.current, e];
     setTranscript(transcriptRef.current);
@@ -162,25 +195,9 @@ export function Board() {
             latest.current.listenClarify();
             return;
           }
-          // When the lesson ends, the question box takes focus and starts listening
-          // for a follow-up (or the learning check asks its question first).
-          if (stealthRef.current) {
-            // Spoken answer, no main board: listen for a follow-up from the notch.
-            // With nothing drawn, silence puts Maven away (screen marks stay a
-            // while); extra boards stay open until you close them.
-            latest.current.listenAsk(!latest.current.hasSheets());
-            return;
-          }
-          void api.focusBoard().then(() => setTimeout(() => input.current?.focus(), 60));
-          void api
-            .learningCheck()
-            .then((q) => {
-              if (q) {
-                setLearning({ q, a: "" });
-                void api.native("speak", { uid: "learn:0", text: q, rate: player.speed, voice: player.voice || undefined });
-              } else latest.current.listenAsk();
-            })
-            .catch(() => latest.current.listenAsk());
+          // The lesson is over: Maven asks whether to keep any boards, and
+          // listens for that or for a follow-up. Boards are never closed for you.
+          latest.current.endOfLesson();
         },
         change: rerender,
         checkin: () => latest.current.onCheckin(),
@@ -188,12 +205,43 @@ export function Board() {
     [],
   );
 
+  // The answer to a question asked mid-lesson plays on its own player, so the
+  // lesson's own steps (still arriving) wait untouched in the main one.
+  const aside = useMemo(
+    () =>
+      new Player(
+        {
+          apply: (_i, step: Step) => {
+            const cue = { __say: step.say ?? "", __rate: aside.speed * toneRate(step.tone), __at: performance.now() };
+            // An answer beside the lesson never wipes the boards.
+            const board = step.board?.filter((b) => b && b.type !== "clear").map((b) => (b.type === "scene" ? ({ ...b, ...cue } as BoardItem) : b));
+            const mine = board?.length ? latest.current.route(board, asideDetail.current) : [];
+            if (mine.length) {
+              latest.current.reveal();
+              if (growing.current) pendingDraw.current.push(...mine);
+              else canvas.current?.add(mine);
+            }
+            if (step.say?.trim()) pushTranscript({ kind: "say", text: step.say.trim() });
+            if (step.screen?.length) void api.annotate(step.screen).catch(() => {});
+          },
+          caption: (t) => setCaption(t),
+          finished: () => latest.current.asideFinished(),
+          change: rerender,
+          checkin: () => window.setTimeout(() => aside.resume(), 1800),
+        },
+        1_000_000,
+      ),
+    [],
+  );
+
   const applySettings = (s: Settings) => {
     setSettings(s);
-    player.speed = s.speed;
-    player.voice = s.voice;
-    player.dict = s.pronunciations;
-    player.quiet = s.quiet;
+    for (const pl of [player, aside]) {
+      pl.speed = s.speed;
+      pl.voice = s.voice;
+      pl.dict = s.pronunciations;
+      pl.quiet = s.quiet;
+    }
     voiceOn.current = s.voice_input !== false;
     bargeOn.current = s.barge_in !== false;
     applyTheme("light"); // the board is always a white whiteboard; Settings follows the theme setting
@@ -217,6 +265,7 @@ export function Board() {
       on<{ phase: string; selection?: string; app?: string; error?: string; accessibility?: boolean; from?: [number, number] | null }>("board:open", (p) => {
         if (p.phase === "capturing" || p.phase === "assist") {
           latest.current.stopDictation();
+          latest.current.dropAside();
           setNotice(null);
           // Stay invisible until something is drawn (see reveal()).
           const el = scope.current;
@@ -263,8 +312,15 @@ export function Board() {
           setPhase("error");
         }
       }),
-      on<{ id: string; mode: string; selection: string; model: string; note?: string; source?: string; title?: string }>("lesson:start", (p) => {
+      on<{ id: string; mode: string; selection: string; model: string; note?: string; source?: string; title?: string; aside?: boolean }>("lesson:start", (p) => {
+        if (p.aside) {
+          // The answer to a question asked mid-lesson (its id may arrive before the call returns).
+          if (!asideId.current && asidePending.current) asideId.current = p.id;
+          return;
+        }
         lessonId.current = p.id;
+        // A new lesson of its own: any answer beside the old one stops.
+        latest.current.dropAside();
         loadObjects();
         latest.current.stopDictation();
         latest.current.stopBarge();
@@ -277,6 +333,7 @@ export function Board() {
         if (p.mode !== "question") {
           latest.current.partDone(true);
           latest.current.resetSheets();
+          latest.current.resetNumbers();
           canvas.current?.clear();
           setTranscriptAll([]);
           script.current = [];
@@ -289,7 +346,14 @@ export function Board() {
         setPhase("lesson");
         setStatus((s) => ({ ...s, model: p.model, note: p.note, source: p.source, title: p.title }));
       }),
-      on<{ id: string; index: number; step: Step }>("lesson:step", (p) => {
+      on<{ id: string; index: number; step: Step; aside?: boolean }>("lesson:step", (p) => {
+        if (p.aside) {
+          if (p.id !== asideId.current) return;
+          if (partWait.current && partWait.current.since !== p.id) latest.current.partDone();
+          setLoading(false);
+          aside.push(p.step);
+          return;
+        }
         if (p.id !== lessonId.current) return;
         // The answer to a clicked part has started: the bubble and the pulse go.
         if (partWait.current && partWait.current.since !== p.id) latest.current.partDone();
@@ -297,7 +361,20 @@ export function Board() {
         script.current.push(JSON.stringify(p.step));
         player.push(p.step);
       }),
-      on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number; clarify?: Clarify | null }>("lesson:done", (p) => {
+      on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number; clarify?: Clarify | null; aside?: boolean; about?: string | null }>("lesson:done", (p) => {
+        if (p.aside) {
+          if (p.id !== asideId.current) return;
+          asidePending.current = false;
+          if (partWait.current && partWait.current.since !== p.id) latest.current.partDone();
+          setLoading(false);
+          if (asideInfo.current) {
+            asideInfo.current.about = p.about ?? undefined;
+            if (p.clarify?.ask) asideInfo.current.clarify = p.clarify.ask;
+          }
+          if (p.error) latest.current.flash(p.error);
+          aside.done();
+          return;
+        }
         if (p.id !== lessonId.current) return;
         if (partWait.current && partWait.current.since !== p.id) latest.current.partDone();
         setLoading(false);
@@ -328,7 +405,14 @@ export function Board() {
         else {
           // The learning question was read out: now listen for the answer.
           if (ev.event === "speech_end" && ev.uid === "learn:0") latest.current.listenLearn();
+          // A line Maven said on its own ("Want to keep any of these boards?"): what follows.
+          const after = afterSpeech.current;
+          if (ev.event === "speech_end" && after && ev.uid === after.uid) {
+            afterSpeech.current = null;
+            after.fn();
+          }
           player.onNative(ev);
+          aside.onNative(ev);
         }
       }),
       // Right after a selection or a circle Maven listens: say which part you want.
@@ -342,6 +426,17 @@ export function Board() {
         }
       }),
       on("board:esc", () => void latest.current.close()),
+      // The hotkey again while a lesson is on: cut in with a question.
+      on<{ held?: boolean; selected?: string | null }>("board:interrupt", (p) => latest.current.interrupt(!!p?.held, p?.selected ?? undefined)),
+      // An extra board was closed (its own ×, or Maven closing it for you).
+      on<{ label: string }>("board:sheet-closed", (p) => latest.current.forgetSheet(p.label)),
+      // Keep, pressed on an extra board (after Maven asked): save it as a note.
+      on<{ label: string; png?: string; title?: string }>("board:sheet-keep", (p) => void latest.current.saveSheet(p.label, p.png, p.title)),
+      on<{ req: string; png?: string }>("board:sheet-png", (p) => {
+        const f = snaps.current.get(p.req);
+        snaps.current.delete(p.req);
+        f?.(p.png);
+      }),
       on<{ held?: boolean } | null>("board:drill", (p) => latest.current.drill(!!p?.held)),
       // The hotkey was let go: a held voice question is sent (a quick tap keeps listening).
       on<{ held_ms: number }>("board:key_up", (p) => latest.current.keyUp(p?.held_ms ?? 0)),
@@ -362,8 +457,8 @@ export function Board() {
       on<Settings>("settings:changed", applySettings),
       // Controls from the notch island.
       on<string>("island:cmd", (c) => {
-        if (c === "toggle") player.togglePause();
-        else if (c === "replay") player.replay();
+        if (c === "toggle") latest.current.active().togglePause();
+        else if (c === "replay") latest.current.active().replay();
         else if (c === "stop") void latest.current.close();
       }),
     ];
@@ -382,10 +477,10 @@ export function Board() {
         else void latest.current.close();
       } else if (!typing && e.key === " ") {
         e.preventDefault();
-        player.togglePause();
+        latest.current.active().togglePause();
       } else if (!typing && e.key === "ArrowLeft") {
         e.preventDefault();
-        player.replay();
+        latest.current.active().replay();
       } else if (/^[1-4]$/.test(e.key) && clarifyRef.current && !e.metaKey && !e.ctrlKey && !e.altKey) {
         // 1-4 picks an option of Maven's question (unless you're typing an answer).
         const opt = clarifyRef.current.options[Number(e.key) - 1];
@@ -402,7 +497,12 @@ export function Board() {
   // ------------------------------------------------ actions
 
   async function close(keepMarks = false) {
+    dropAside();
     player.reset();
+    endAsked.current = false;
+    afterSpeech.current = null;
+    setOfferKeep(false);
+    setMainKept(false);
     setClarify(null);
     lessonId.current = null;
     dict.stop();
@@ -415,11 +515,14 @@ export function Board() {
     setStealth(true);
     setPhase("idle");
     resetSheets();
+    resetNumbers(true);
     await api.closeBoard(keepMarks);
   }
 
   /** Split a step's drawing between boards. Returns what stays on this board. */
-  function route(items: BoardItem[]): BoardItem[] {
+  function route(given: BoardItem[], detail = detailNow.current): BoardItem[] {
+    // Repaired where the meaning is clear (a "panel" is a frame, a "node" a box…).
+    let items = given.map((g) => normalizeItem(g, KNOWN_TYPES)).filter((g): g is BoardItem => !!g);
     const mainIds = new Set((canvas.current?.items() ?? []).map((i) => i.id));
     const pos_known = (key?: string) => !!key && (mainIds.has(key) || here.some((h) => h.id === key));
     const here: BoardItem[] = [];
@@ -430,9 +533,8 @@ export function Board() {
       out.set(label, [...(out.get(label) ?? []), it]);
       sheetItems.current.set(label, [...(sheetItems.current.get(label) ?? []), it]);
     };
-    // An answer about a clicked part draws on its own board: open that board
-    // with the first drawing, and send everything new there.
-    const detail = detailNow.current;
+    // An answer about a clicked part (or a question asked mid-lesson) draws on
+    // its own board: open that board with the first drawing, and send everything new there.
     if (detail && !detail.made && items.some((it) => it && it.type !== "clear")) {
       detail.made = true;
       items = [{ type: "frame", id: detail.id, text: detail.title, color: "violet" }, ...items];
@@ -441,7 +543,7 @@ export function Board() {
     for (const it of items) {
       if (!it || typeof it !== "object") continue;
       if (it.type === "clear") {
-        resetSheets();
+        // Wipes this board only: other boards are never closed for you.
         here.push(it);
         continue;
       }
@@ -452,29 +554,29 @@ export function Board() {
           void emitTo(known, "sheet:title", { to: known, title: it.text ?? "" }).catch(() => {});
           continue;
         }
-        let index = new Set(sheetOf.current.values()).size;
-        if (index >= 4) {
-          // Out of windows. A new detail board takes over the oldest detail
-          // board's window; anything else falls back to a panel on this board.
-          const oldest = it.id.startsWith("detail-") ? detailIds.current.find((d) => d !== it.id && sheetOf.current.has(d)) : undefined;
-          const reuse = oldest ? sheetOf.current.get(oldest) : undefined;
-          if (!oldest || !reuse) {
-            here.push(it);
-            continue;
+        // The first free window. Boards are never taken away from you to make
+        // room: with every window in use, the panel goes on this board instead.
+        const used = new Set(sheetOf.current.values());
+        let index = -1;
+        for (let k = 0; k < SHEET_COUNT; k++)
+          if (!used.has(`sheet-${k}`)) {
+            index = k;
+            break;
           }
-          sheetOf.current.delete(oldest);
-          for (const [k, v] of [...itemSheet.current]) if (v === reuse) itemSheet.current.delete(k);
-          sheetItems.current.delete(reuse);
-          index = Number(reuse.split("-")[1]);
+        if (index < 0) {
+          here.push(it);
+          continue;
         }
         const label = `sheet-${index}`;
+        const number = ++boardNo.current;
+        sheetNo.current.set(label, number);
         sheetOf.current.set(it.id, label);
         sheetTitles.current.set(label, it.text ?? "");
         opening.current.set(
           label,
           api
             .openSheet(index)
-            .then(() => emitTo(label, "sheet:open", { to: label, title: it.text ?? "", color: it.color }))
+            .then(() => emitTo(label, "sheet:open", { to: label, title: it.text ?? "", color: it.color, number, offerKeep: offerKeepRef.current }))
             .catch(() => {}),
         );
         continue;
@@ -525,6 +627,7 @@ export function Board() {
 
   function resetSheets() {
     if (sheetOf.current.size || wires.current.length) void api.closeSheets().catch(() => {});
+    sheetNo.current.clear();
     sheetOf.current.clear();
     itemSheet.current.clear();
     sheetItems.current.clear();
@@ -541,13 +644,12 @@ export function Board() {
     const id = `detail-${++detailN.current}`;
     detailIds.current.push(id);
     const title = partTitle(label);
-    detailNext.current = { id, title };
     const q = question?.trim();
-    askText(
+    askAside(
       q
         ? `I clicked "${label}" in ${where} and asked: "${q}" Answer that, about this part in this situation. Draw a fresh picture of just what the answer needs (its inside, its steps, or a concrete example). Don't redraw the whole scene.`
         : `I clicked "${label}" in ${where}. Zoom in on just that: what exactly it is, what it does in this situation, and how it connects to the rest. Draw a fresh, detailed picture of only this part (its inside, its steps, or a concrete example). Don't redraw the whole scene.`,
-      q ? `${title}: ${q}` : `Explain ${title}`,
+      { title, shown: q ? `${title}: ${q}` : `Explain ${title}`, detailId: id },
     );
   }
 
@@ -778,6 +880,7 @@ export function Board() {
     if (!stealthRef.current) return;
     stealthRef.current = false;
     setStealth(false);
+    if (mainNoRef.current == null) setMainNo(++boardNo.current);
     const el = scope.current;
     if (el) {
       const [fx, fy] = fromRef.current;
@@ -830,23 +933,343 @@ export function Board() {
       answerClarify(q);
       return;
     }
-    // "Visualize …" / "draw …" / "show me …": a picture-first lesson instead of an answer.
-    if (/^\W*(visuali[sz]e|draw|show me|sketch)\b/i.test(q)) {
-      pushTranscript({ kind: "q", text: q });
-      setQuestion("");
-      again("visualize", q);
+    // Every question is answered beside the lesson, on a board of its own.
+    askAside(q, { shown });
+  }
+
+  /** The player whose voice is on now: an answer to a question asked mid-lesson, or the lesson. */
+  function active() {
+    return asideId.current || (aside.steps.length && !aside.finishedPlaying) ? aside : player;
+  }
+
+  /**
+   * A question in the middle of the lesson (or after it): the lesson stops
+   * where it is, the question is answered with everything taught so far as
+   * context, on a new board, and then the lesson carries on from that point.
+   */
+  function askAside(text: string, o: { title?: string; shown?: string; selected?: string; detailId?: string } = {}) {
+    const q = text.trim();
+    if (!q) return;
+    dict.stop();
+    stopBarge();
+    endAsked.current = false;
+    afterSpeech.current = null;
+    setQuestion("");
+    // A lesson is playing, or still on its way (no steps yet): it waits for this answer.
+    const lessonOn = !!lessonId.current && !player.finishedPlaying;
+    if (lessonOn && !player.suspended) {
+      player.suspend();
+      interrupted.current = true;
+    }
+    // A question while an earlier one is being answered replaces that answer.
+    aside.reset();
+    asideId.current = null;
+    asidePending.current = true;
+    asideDetail.current = { id: o.detailId ?? `aside-${++asideN.current}`, title: o.title ?? short(q.replace(/\[[^\]]*\]\s*/g, ""), 44), made: false };
+    asideInfo.current = { q };
+    pushTranscript({ kind: "q", text: o.shown ?? q });
+    const taught = player.spokenSoFar();
+    const last = [...taught].reverse().find((st) => st.say?.trim())?.say?.trim() ?? "";
+    const sel = o.selected?.trim() ? ` They have now selected on their screen: "${short(o.selected.trim(), 700)}".` : "";
+    const cut = lessonOn ? `[CUT IN mid-lesson. The last thing you said: "${short(last, 320)}".${sel}] ` : sel ? `[${sel.trim()}] ` : "";
+    setLoading(true);
+    void api
+      .startLesson({
+        mode: "question",
+        aside: true,
+        question: cut + q,
+        board: boardSummary(),
+        // What was actually taught before they cut in (not what was still to come).
+        prior: { selection: currentSelection, script: (lessonOn ? taught.map((st) => JSON.stringify(st)) : script.current).join("\n") },
+      })
+      .then((id) => {
+        if (asidePending.current) asideId.current = id;
+      })
+      .catch(() => {
+        asidePending.current = false;
+        setLoading(false);
+        resumeLesson();
+      });
+  }
+
+  /** The answer beside the lesson has been said. */
+  function asideFinished() {
+    asideId.current = null;
+    asidePending.current = false;
+    setCaption("");
+    const info = asideInfo.current;
+    // Maven asked what they meant: the next thing said answers it.
+    if (info?.clarify) {
+      const ask = info.clarify;
+      info.clarify = undefined;
+      if (voiceOn.current) {
+        dict.start({
+          wait: 10,
+          set: (t) => setQuestion(t),
+          done: (t) => latest.current.askAside(`${info.q} [Maven asked first: "${ask}" They answered: "${t}". Teach exactly that now; don't ask again.]`, { title: asideDetail.current?.title, shown: t }),
+          quiet: () => latest.current.resumeLesson(),
+        });
+        return;
+      }
+    }
+    if (interrupted.current && player.suspended) {
+      if (info?.about === "new") {
+        // A new topic: ask before going back to the old lesson.
+        speakThen("Shall I carry on with the lesson?", () => {
+          if (!voiceOn.current) return latest.current.resumeLesson();
+          dict.start({
+            wait: 7,
+            set: (t) => setQuestion(t),
+            done: (t) => {
+              if (YES.test(t)) latest.current.resumeLesson();
+              else if (NO.test(t)) {
+                interrupted.current = false;
+                player.finishNow();
+                latest.current.endOfLesson();
+              } else latest.current.askAside(t);
+            },
+            quiet: () => latest.current.resumeLesson(),
+          });
+        });
+      } else window.setTimeout(() => latest.current.resumeLesson(), 450);
       return;
     }
+    endOfLesson();
+  }
+
+  /** Back to the lesson, from where it was cut off. */
+  function resumeLesson() {
+    interrupted.current = false;
+    if (player.suspended) player.unsuspend();
+    else if (player.finishedPlaying || !player.steps.length) endOfLesson();
+  }
+
+  /** Stop any answer beside the lesson (a new lesson, or the board closing). */
+  function dropAside() {
+    if (asideId.current || aside.steps.length) aside.reset();
+    asideId.current = null;
+    asidePending.current = false;
+    asideDetail.current = null;
+    asideInfo.current = null;
+    interrupted.current = false;
+  }
+
+  /**
+   * The hotkey again while a lesson is on: Maven stops talking and listens.
+   * Held: until you let go. Said nothing: it carries on (or, with something
+   * newly selected on your screen, explains that).
+   */
+  function interrupt(held: boolean, selected?: string) {
+    stopBarge();
     dict.stop();
-    player.stop();
-    setQuestion("");
-    pushTranscript({ kind: "q", text: shown ?? q });
-    void api.startLesson({
-      mode: "question",
-      question: q,
-      board: boardSummary(),
-      prior: { selection: currentSelection, script: script.current.join("\n") },
+    const atEnd = endAsked.current;
+    afterSpeech.current = null;
+    const asideOn = !!asideId.current || (aside.steps.length > 0 && !aside.finishedPlaying);
+    if (asideOn) aside.hold();
+    else if (lessonId.current && !player.finishedPlaying && !player.suspended) {
+      player.suspend();
+      interrupted.current = true;
+    }
+    if (!voiceOn.current) {
+      flash("Voice input is off (Settings): turn it on to ask by voice.");
+      if (asideOn) aside.resume();
+      else resumeLesson();
+      return;
+    }
+    dict.start({
+      hold: held,
+      wait: 6,
+      set: (t) => setQuestion(t),
+      done: (t) => {
+        // Maven had just asked about keeping boards: that may be the answer.
+        if (atEnd && latest.current.handleEnd(t)) return;
+        latest.current.askAside(t, { selected });
+      },
+      quiet: () => {
+        setQuestion("");
+        if (selected) latest.current.askAside("Explain what I've just selected, in the context of what we're doing.", { selected, shown: "Explain this" });
+        else if (asideOn) aside.resume();
+        else if (atEnd) latest.current.listenEnd();
+        else latest.current.resumeLesson();
+      },
     });
+  }
+
+  /** Say one line (not part of a lesson), then do `then` once it has been said. */
+  function speakThen(text: string, then: () => void) {
+    const uid = `say:${Date.now()}`;
+    if (player.quiet) {
+      setCaption(text);
+      window.setTimeout(() => {
+        setCaption((c) => (c === text ? "" : c));
+        then();
+      }, 1800);
+      return;
+    }
+    afterSpeech.current = { uid, fn: then };
+    void api.native("speak", { uid, text, rate: player.speed, voice: player.voice || undefined }).catch(() => {
+      afterSpeech.current = null;
+      then();
+    });
+  }
+
+  /** How many boards are on screen, by number. */
+  function boardsOnScreen() {
+    const list: { no: number; label: string }[] = [];
+    if (!stealthRef.current && mainNoRef.current != null) list.push({ no: mainNoRef.current, label: "board" });
+    for (const label of new Set(sheetOf.current.values())) {
+      const no = sheetNo.current.get(label);
+      if (no != null) list.push({ no, label });
+    }
+    return list.sort((a, b) => a.no - b.no);
+  }
+
+  /** The lesson is over: ask whether to keep any boards, then listen for that or a follow-up. */
+  function endOfLesson() {
+    stopBarge();
+    const boards = boardsOnScreen();
+    if (!boards.length) {
+      // Nothing on screen: listen for a follow-up; silence puts Maven away.
+      latest.current.listenAsk(true);
+      return;
+    }
+    endAsked.current = true;
+    const n = boards.length;
+    speakThen(n > 1 ? `Want to keep any of these ${n} boards? Say which numbers, or close them all.` : "Want to keep this board?", () => latest.current.listenEnd());
+  }
+
+  function listenEnd() {
+    if (!endAsked.current) return;
+    if (!voiceOn.current) {
+      setOffer(true);
+      return;
+    }
+    dict.start({
+      wait: 9,
+      set: (t) => setQuestion(t),
+      done: (t) => {
+        if (!latest.current.handleEnd(t)) latest.current.askAside(t);
+      },
+      // Nothing said: everything stays as it is.
+      quiet: () => {
+        endAsked.current = false;
+      },
+    });
+  }
+
+  /** What was said after "Want to keep any boards?". False: it wasn't about the boards. */
+  function handleEnd(said: string): boolean {
+    const cmd = parseBoardsCommand(said);
+    if (!cmd) return false;
+    endAsked.current = false;
+    void applyBoards(cmd);
+    return true;
+  }
+
+  const offerKeepRef = useRef(false);
+  function setOffer(on: boolean) {
+    offerKeepRef.current = on;
+    setOfferKeep(on);
+    for (const label of new Set(sheetOf.current.values())) void emitTo(label, "sheet:offer-keep", { to: label, on }).catch(() => {});
+  }
+
+  async function applyBoards(cmd: BoardsCommand) {
+    const boards = boardsOnScreen();
+    const known = new Set(boards.map((b) => b.no));
+    if (cmd.kind === "closeAll") return void close();
+    if (cmd.kind === "leave") return;
+    if (cmd.kind === "offer") {
+      setOffer(true);
+      endAsked.current = true;
+      speakThen("Tap Keep on the ones you want, or tell me their numbers.", () => latest.current.listenEnd());
+      return;
+    }
+    if (cmd.kind === "keepAll") {
+      for (const b of boards) await saveBoard(b.label);
+      flash(boards.length > 1 ? "Kept all the boards" : "Kept the board");
+      return;
+    }
+    const named = cmd.nums.filter((n) => known.has(n));
+    if (!named.length) {
+      flash(`There's no board ${cmd.nums.join(", ")} (open: ${[...known].join(", ")})`);
+      endAsked.current = true;
+      latest.current.listenEnd();
+      return;
+    }
+    const keep = cmd.kind === "keep" ? new Set(named) : new Set(boards.map((b) => b.no).filter((n) => !named.includes(n)));
+    for (const b of boards) if (cmd.kind === "keep" && keep.has(b.no)) await saveBoard(b.label);
+    const closing = boards.filter((b) => !keep.has(b.no));
+    if (closing.length === boards.length) return void close();
+    for (const b of closing) closeBoardLabel(b.label);
+    setOffer(false);
+    if (cmd.kind === "keep") flash(`Kept ${named.length > 1 ? "boards" : "board"} ${named.join(", ")}`);
+  }
+
+  /** Close one board (the main board only hides while others stay). */
+  function closeBoardLabel(label: string) {
+    if (label === "board") {
+      stealthRef.current = true;
+      setStealth(true);
+      void api.hideMainBoard().catch(() => {});
+    } else void api.closeSheetLabel(label).catch(() => {});
+  }
+
+  /** Save a board as a note (the main board, or an extra board's picture). */
+  async function saveBoard(label: string) {
+    if (label === "board") {
+      await keep(false);
+      setMainKept(true);
+      return;
+    }
+    const req = `${label}:${Date.now()}`;
+    const png = await new Promise<string | undefined>((res) => {
+      snaps.current.set(req, res);
+      void emitTo(label, "sheet:snap", { to: label, req }).catch(() => res(undefined));
+      window.setTimeout(() => {
+        if (snaps.current.delete(req)) res(undefined);
+      }, 4000);
+    });
+    await saveSheet(label, png);
+  }
+
+  async function saveSheet(label: string, png?: string, title?: string) {
+    try {
+      const path = await api.keep({
+        term: title || sheetTitles.current.get(label) || current?.term || selection || "board",
+        transcript: transcriptRef.current.filter((t) => t.kind !== "q").map((t) => t.text),
+        script: script.current.join("\n"),
+        png,
+        as_example: false,
+      });
+      void emitTo(label, "sheet:kept", { to: label }).catch(() => {});
+      flash(`Kept: ${path.split("/").slice(-1)[0]}`);
+    } catch (e) {
+      flash(`Keep failed: ${e}`);
+    }
+  }
+
+  /** An extra board was closed: its window is free again. */
+  function forgetSheet(label: string) {
+    for (const [k, v] of [...sheetOf.current]) if (v === label) sheetOf.current.delete(k);
+    for (const [k, v] of [...itemSheet.current]) if (v === label) itemSheet.current.delete(k);
+    sheetItems.current.delete(label);
+    sheetTitles.current.delete(label);
+    opening.current.delete(label);
+    sheetNo.current.delete(label);
+    if (wires.current.some((w) => w.from === label || w.to === label)) {
+      wires.current = wires.current.filter((w) => w.from !== label && w.to !== label);
+      void api.setWires(wires.current).catch(() => {});
+    }
+    rerender();
+  }
+
+  /** Numbers start again with a new lesson (the main board keeps its number while it's up). */
+  function resetNumbers(all = false) {
+    sheetNo.current.clear();
+    if (all || stealthRef.current) setMainNo(null);
+    boardNo.current = mainNoRef.current ?? 0;
+    setOffer(false);
+    setMainKept(false);
   }
 
   /** The answer to Maven's clarifying question: the same lesson again, now aimed at what was meant. */
@@ -922,7 +1345,7 @@ export function Board() {
       // Nothing selected on the board: the hotkey asks a follow-up out loud
       // (hold it and talk, let go to send; or tap it and talk).
       if (voiceOn.current && (phase === "lesson" || phase === "context")) {
-        askByVoice(held);
+        interrupt(held);
         return;
       }
       flash("Select a word on the board or in the transcript, then press the hotkey.");
@@ -999,6 +1422,7 @@ export function Board() {
   // Tell the notch island what the lesson is doing (only when it changes).
   const lastState = useRef("");
   const heldRef = useRef(false);
+  const liveRef = useRef(false);
   useEffect(() => {
     const live = phase === "lesson" || phase === "capturing" || phase === "context";
     const heard = listen
@@ -1008,14 +1432,15 @@ export function Board() {
         : bargeText !== null
           ? { text: bargeText.trim() ? "…" : "", level: 0.5 }
           : null;
+    const now = active();
     const st = {
       phase: live ? "lesson" : "idle",
-      speaking: player.speaking,
-      paused: player.paused,
+      speaking: now.speaking,
+      paused: now.paused,
       ended,
       title: status.title || current?.term || selection,
-      step: Math.max(0, player.current),
-      steps: player.steps.length,
+      step: Math.max(0, now.current),
+      steps: now.steps.length,
       // For the notch's live activity while the board is hidden:
       board: !stealth,
       greeting,
@@ -1029,8 +1454,14 @@ export function Board() {
       lastState.current = json;
       void emit("board:state", st).catch(() => {});
     }
+    // The hotkey cuts in (instead of starting over) while a lesson is on.
+    const lessonOn = phase === "lesson" && (!stealth || player.steps.length > 0 || aside.steps.length > 0 || sheetOf.current.size > 0 || !!asideId.current);
+    if (lessonOn !== liveRef.current) {
+      liveRef.current = lessonOn;
+      void api.lessonLive(lessonOn).catch(() => {});
+    }
     // Paused (Space, a check-in, talking over Maven): every board's drawing waits too.
-    const hold = player.paused && !player.finishedPlaying;
+    const hold = now.paused && !now.finishedPlaying;
     if (hold !== heldRef.current) {
       heldRef.current = hold;
       canvas.current?.hold(hold);
@@ -1068,7 +1499,7 @@ export function Board() {
   };
   const clarifying = () => !!clarifyRef.current;
   const keyUp = (held: number) => dict.release(held);
-  const handlers = { close, drill, keyUp, askText, submitLearning, openPart, askPart, closePart, partDone, askFromSheet, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
+  const handlers = { active, askAside, asideFinished, resumeLesson, dropAside, interrupt, endOfLesson, listenEnd, handleEnd, forgetSheet, saveSheet, resetNumbers, flash, close, drill, keyUp, askText, submitLearning, openPart, askPart, closePart, partDone, askFromSheet, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
   const latest = useRef(handlers);
   latest.current = handlers;
 
@@ -1077,7 +1508,7 @@ export function Board() {
   if (phase === "interview") {
     return (
       <div className="card" ref={scope}>
-        <Header crumbs={[]} onClose={() => void close()} />
+        <TopBar onClose={() => void close()} />
         <Interview settings={settings} onDone={() => void close()} />
       </div>
     );
@@ -1089,13 +1520,8 @@ export function Board() {
 
   return (
     <div className="card" ref={scope}>
-      <Header
-        crumbs={crumbs}
-        onCrumb={goTo}
-        onClose={closeClick}
-        busy={waiting || (phase === "lesson" && loading)}
-        chips={[status.model?.replace(/^Claude /, "").replace(/ \(OpenRouter\)$/, ""), status.ttft != null ? `${status.ttft} ms · $${(status.cost ?? 0).toFixed(4)}` : null, spendTxt].filter(Boolean) as string[]}
-      />
+      {/* Nothing but the board: a × appears when you hover over its top edge. */}
+      <TopBar onClose={closeClick} />
 
       <AnimatePresence>
         {status.note && (
@@ -1107,6 +1533,24 @@ export function Board() {
 
       <div className="board" ref={boardEl}>
         <Canvas ref={canvas} onGrow={(w, h) => void api.growBoard(w, h).catch(() => {})} onAsk={(it, at) => latest.current.openPart(it, at)} />
+        {mainNo != null && <div className="board-no">{mainNo}</div>}
+        <AnimatePresence>
+          {offerKeep && !stealth && (
+            <motion.button
+              key="keep"
+              className={`keep-pill${mainKept ? " kept" : ""}`}
+              initial={{ opacity: 0, scale: 0.6 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.8 }}
+              transition={SPRING}
+              disabled={mainKept}
+              onClick={() => void saveBoard("board")}
+            >
+              {mainKept ? <Check size={13} /> : null}
+              {mainKept ? "Kept" : "Keep"}
+            </motion.button>
+          )}
+        </AnimatePresence>
         <AnimatePresence>
           {part && (
             <PartChat
@@ -1300,114 +1744,6 @@ export function Board() {
         )}
       </AnimatePresence>
 
-      <div className="dock">
-        <div className="tray" role="group" aria-label="Playback">
-          <Key big round tone="sky" title={player.paused ? "Resume (Space)" : "Pause (Space)"} onClick={() => player.togglePause()} disabled={!transcript.length || ended}>
-            <AnimatePresence mode="popLayout" initial={false}>
-              <motion.span key={player.paused ? "play" : "pause"} className="ic" initial={{ scale: 0.4, opacity: 0, rotate: -40 }} animate={{ scale: 1, opacity: 1, rotate: 0 }} exit={{ scale: 0.4, opacity: 0, rotate: 40 }} transition={SPRING}>
-                {player.paused ? <Play size={16} fill="currentColor" /> : <Pause size={16} fill="currentColor" />}
-              </motion.span>
-            </AnimatePresence>
-          </Key>
-          <Key round title="Replay this step (Left arrow)" onClick={() => player.replay()} disabled={!transcript.length}>
-            <RotateCcw size={15} />
-          </Key>
-          <Key className="speed" title="Speed: click for faster, Shift-click for slower" onClick={(e) => cycleSpeed(e.shiftKey ? -1 : 1)}>
-            <AnimatePresence mode="popLayout" initial={false}>
-              <motion.span key={player.speed} initial={{ y: 9, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -9, opacity: 0 }} transition={SPRING}>
-                {player.speed}×
-              </motion.span>
-            </AnimatePresence>
-          </Key>
-          <Key
-            round
-            on={player.quiet}
-            title={player.quiet ? "Captions on: click to hear Maven again" : "Quiet mode: captions instead of the voice"}
-            onClick={() => {
-              player.setQuiet(!player.quiet);
-              if (settings) void api.saveSettings({ ...settings, quiet: player.quiet });
-            }}
-          >
-            {player.quiet ? <VolumeX size={15} /> : <Volume2 size={15} />}
-          </Key>
-          <Key round on={showTranscript} title="Transcript" onClick={() => setShowTranscript((v) => !v)}>
-            <ScrollText size={15} />
-          </Key>
-        </div>
-        <span className="grow" />
-        <div className="keep-wrap">
-          <Key tone="butter" on={keepMenu} onClick={() => setKeepMenu((v) => !v)} disabled={!transcript.length} title="Save the transcript and the board as a note">
-            <BookmarkPlus size={15} /> Keep
-          </Key>
-          <AnimatePresence>
-            {keepMenu && (
-              <motion.div className="keep-menu" initial={{ opacity: 0, y: 8, scale: 0.92 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 6, scale: 0.95 }} transition={SPRING} style={{ transformOrigin: "bottom right" }}>
-                <button onClick={() => void keep(false)}>
-                  <BookmarkPlus size={14} /> Keep note
-                </button>
-                <button onClick={() => void keep(true)}>
-                  <Star size={14} /> Keep as example
-                </button>
-                <button onClick={() => void api.openPath("notes")}>
-                  <FolderOpen size={14} /> Open notes folder
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </div>
-
-      <form className={`ask ${dict.listening || bargeText !== null ? "listening" : ""}`} onSubmit={ask}>
-        <input
-          ref={input}
-          value={question}
-          onChange={(e) => {
-            dict.stop(); // typing takes over from the voice
-            setQuestion(e.target.value);
-          }}
-          placeholder={
-            dict.listening && dict.holding()
-              ? "Listening… let go of the key to send"
-              : clarify
-                ? dict.listening
-                  ? dict.got
-                    ? "Got it. Pause when you're done"
-                    : "Listening… say what you meant"
-                  : "Type what you meant"
-                : dict.listening || bargeText !== null
-                  ? dict.got || bargeText?.trim()
-                    ? "Got it. Pause when you're done"
-                    : "Listening… just ask your follow-up"
-                  : ended
-                    ? `Ask a follow-up: hold ${hotkeyLabel(settings?.hotkey ?? "Alt+Space")} and talk, or type`
-                    : "Ask anything about this"
-          }
-          disabled={phase !== "lesson" && phase !== "context"}
-        />
-        <Key
-          round
-          small
-          on={dict.listening}
-          className={`mic${dict.listening ? " live" : ""}`}
-          title={dict.listening ? "Stop listening" : "Talk"}
-          disabled={phase !== "lesson" && phase !== "context"}
-          onClick={() => {
-            if (dict.listening) dict.stop();
-            else {
-              player.stop();
-              dict.start({ set: (t) => setQuestion(t), done: (t) => latest.current.askText(t) });
-            }
-          }}
-        >
-          <motion.span className="ic" animate={dict.listening ? { scale: 1 + dict.level * 0.35 } : { scale: 1 }} transition={{ type: "spring", stiffness: 400, damping: 20 }}>
-            <Mic size={15} />
-          </motion.span>
-        </Key>
-        <Key round small tone="peach" submit title="Ask" disabled={!question.trim()}>
-          <SendHorizontal size={15} />
-        </Key>
-      </form>
-
       <AnimatePresence>
         {toast && (
           <motion.div className="toast" initial={{ opacity: 0, y: -14, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -10, scale: 0.95 }} transition={SPRING}>
@@ -1419,7 +1755,18 @@ export function Board() {
   );
 }
 
-function Header({ crumbs, onCrumb, onClose, chips = [], busy = false }: { crumbs: Crumb[]; onCrumb?: (k: number) => void; onClose: (e: React.MouseEvent) => void; chips?: string[]; busy?: boolean }) {
+/** The board's top edge: drag to move it; hover to show its only button, ×. */
+function TopBar({ onClose }: { onClose: (e: React.MouseEvent) => void }) {
+  return (
+    <div className="topbar" data-tauri-drag-region>
+      <motion.button className="x-close" title="Close this board (Esc closes all, ⌘-click too)" onClick={onClose} whileTap={{ scale: 0.88 }} transition={SPRING}>
+        <X size={14} />
+      </motion.button>
+    </div>
+  );
+}
+
+export function Header({ crumbs, onCrumb, onClose, chips = [], busy = false }: { crumbs: Crumb[]; onCrumb?: (k: number) => void; onClose: (e: React.MouseEvent) => void; chips?: string[]; busy?: boolean }) {
   return (
     <div className="header" data-tauri-drag-region>
       <span className="logo" data-tauri-drag-region>
