@@ -144,6 +144,20 @@ export function audit(atMax = { w: false, h: false }): { issues: Issue[]; nodes:
       }
     }
   }
+  // a label wider or taller than the pill drawn behind it (its width was guessed before the font loaded)
+  for (const t of all) {
+    if (reported.has(t.key) || t.el.tagName.toLowerCase() !== "text") continue;
+    const pill = Array.from(t.el.parentElement?.children ?? []).find((c) => c.tagName.toLowerCase() === "rect" && visible(c));
+    if (!pill) continue;
+    const pb = fromRect(pill.getBoundingClientRect());
+    if (area(inter(t, pb)) === 0) continue; // a rect beside the text, not behind it
+    const cut = Math.max(pb.x0 - t.x0, pb.y0 - t.y0, t.x1 - pb.x1, t.y1 - pb.y1);
+    if (cut > TOL) {
+      issues.push({ kind: "clipped", what: `"${short(t.text)}" spills out of its label pill ${describe(t.el)}`, detail: `${cut.toFixed(1)}px` });
+      reported.add(t.key);
+    }
+  }
+
   // text that is entirely outside the visible board (not cut by a box: just off screen)
   for (const t of all) {
     if (reported.has(t.key) || scrolledAway(t)) continue;

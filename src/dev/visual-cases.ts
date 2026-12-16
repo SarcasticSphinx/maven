@@ -26,6 +26,12 @@ export const EXTRA: Record<string, Step[]> = {
       ],
     },
   ],
+  // the same, built up over several steps: the picture widens as the air arrives
+  "edge-labels-growing": [
+    { say: "A propeller.", board: [{ type: "diagram", id: "fan", text: "a propeller pushes air back", view: [-2, -2, 2, 2], parts: [{ id: "hub", shape: "circle", at: [0, 0], r: 0.4, color: "gray", label: "hub" }, { id: "blade", shape: "rect", at: [0, 0], size: [0.3, 3.6], color: "blue", label: "propeller blade" }] }] },
+    { say: "It throws air backward.", board: [{ type: "diagram", id: "fan", flows: [{ id: "back", pts: [[0.6, 0.8], [3, 0.8], [6, 0.8]], label: "Backward airflow", color: "cyan" }] }] },
+    { say: "And pulls the plane forward.", board: [{ type: "diagram", id: "fan", forces: [{ id: "push", at: [0, 0], dir: "left", len: 2, label: "Forward thrust on the plane", color: "green" }] }] },
+  ],
   "long-steps": [
     {
       say: "How a compiler works.",

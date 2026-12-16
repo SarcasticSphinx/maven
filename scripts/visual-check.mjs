@@ -141,8 +141,34 @@ async function runCase(name) {
   }
 }
 
+/** The check checks itself: a board with planted faults must be caught, or the check has gone blind. */
+async function selfTest() {
+  const page = await browser.newPage({ viewport: BOARD });
+  await page.goto(`${base}/visual-check.html`);
+  await page.waitForFunction(() => window.__vc?.state.names.length > 0, null, { timeout: 30000 });
+  const found = await page.evaluate(() => {
+    document.body.innerHTML = `
+      <div class="card" style="position:fixed;inset:0"><div class="board" style="position:absolute;inset:8px"><div class="canvas" style="position:absolute;inset:0;overflow:hidden"><div class="world">
+        <div class="node" data-placed="1" style="position:absolute;left:20px;top:20px;width:120px;height:22px;overflow:hidden;font:14px/10px sans-serif"><span>Backward airflow at the far edge</span></div>
+        <div class="node" data-placed="1" style="position:absolute;left:20px;top:80px;width:200px;height:40px"><svg width="200" height="40"><g><rect x="0" y="5" width="40" height="20" fill="#eee"/><text x="4" y="20" font-size="14">lift force</text></g><text x="30" y="22" font-size="14">weight</text></svg></div>
+        <div class="node" data-placed="1" style="position:absolute;left:400px;top:200px;width:200px;height:30px;font:14px sans-serif">runs off the board</div>
+        <div class="node" data-placed="1" style="position:absolute;left:20px;top:300px;width:100px;height:100px"></div>
+      </div></div></div></div>`;
+    return window.__vc.audit().issues.map((i) => i.what);
+  });
+  await page.close();
+  const want = [/Backward airflow.*cut off/, /"lift force".*"weight"|"weight".*"lift force"/, /lift force.*spills out/, /runs off the board.*edge/];
+  const missed = want.filter((re) => !found.some((w) => re.test(w)));
+  if (missed.length) {
+    console.log(`visual check self-test FAILED: it no longer notices ${missed.join(", ")}\nIt found: ${JSON.stringify(found, null, 1)}`);
+    return false;
+  }
+  return true;
+}
+
 let code = 0;
 try {
+  if (!(await selfTest())) throw Object.assign(new Error("self-test"), { code: 3 });
   const names = (await caseNames()).filter((n) => !filters.length || filters.some((f) => n.includes(f)));
   if (listOnly) {
     console.log(names.join("\n"));
@@ -177,6 +203,9 @@ try {
     console.log(`\n${results.length} lessons checked, ${bad.length} with problems. Screenshots and report: .visual-check/report.md`);
     code = bad.length ? 1 : 0;
   }
+} catch (e) {
+  if (e.code !== 3) throw e;
+  code = 3;
 } finally {
   await browser.close();
   await server.close();
