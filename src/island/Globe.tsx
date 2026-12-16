@@ -1,7 +1,7 @@
-// The listening globe: a small 3D sphere in Maven's colours that hangs under
-// the notch while Maven listens. Its surface swirls through a cream, amber,
-// terracotta and rose gradient, and swells into soft ripples with your voice.
-// A shell of tiny dots orbits it and spreads out as you get louder.
+// The listening orb: a flat, soft disc in Maven's colours that floats under
+// the notch while Maven listens. Colours drift slowly inside it; when you speak
+// its edge ripples, it swells a little and its glow brightens. No lighting or
+// depth on purpose: it should read as a calm glowing shape, not a 3D ball.
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 
@@ -32,100 +32,37 @@ float snoise(vec3 v){
 }`;
 
 const VERT = /* glsl */ `
-uniform float uTime;
-uniform float uLevel;
-varying vec3 vObj;
-varying vec3 vNormal;
-varying vec3 vView;
-varying float vDisp;
-${NOISE}
-float field(vec3 p){
-  return snoise(p*1.25+vec3(0.0,uTime*0.45,0.0))*0.8+snoise(p*2.4-vec3(uTime*0.7))*0.2;
-}
-void main(){
-  vec3 p=position;
-  float amp=0.03+uLevel*0.17;
-  float d=field(p);
-  vec3 moved=p+normal*d*amp;
-  // Approximate the bent normal from two nearby points on the surface.
-  vec3 t=normalize(cross(normal,abs(normal.y)<0.99?vec3(0.0,1.0,0.0):vec3(1.0,0.0,0.0)));
-  vec3 b=cross(normal,t);
-  float e=0.02;
-  vec3 pt=normalize(p+t*e);vec3 pb=normalize(p+b*e);
-  vec3 mt=pt+pt*field(pt)*amp;vec3 mb=pb+pb*field(pb)*amp;
-  vec3 n=normalize(cross(mt-moved,mb-moved));
-  if(dot(n,normal)<0.0)n=-n;
-  vObj=p;
-  vDisp=d;
-  vNormal=normalize(normalMatrix*n);
-  vec4 mv=modelViewMatrix*vec4(moved,1.0);
-  vView=normalize(-mv.xyz);
-  gl_Position=projectionMatrix*mv;
-}`;
+varying vec2 vUv;
+void main(){ vUv=uv*2.0-1.0; gl_Position=vec4(position.xy,0.0,1.0); }`;
 
 const FRAG = /* glsl */ `
 uniform float uTime;
 uniform float uLevel;
-uniform vec3 cCream;uniform vec3 cAmber;uniform vec3 cClay;uniform vec3 cRose;uniform vec3 cDeep;
-varying vec3 vObj;
-varying vec3 vNormal;
-varying vec3 vView;
-varying float vDisp;
+uniform vec3 cCream;uniform vec3 cAmber;uniform vec3 cClay;uniform vec3 cRose;
+varying vec2 vUv;
 ${NOISE}
 void main(){
-  vec3 n=normalize(vNormal);
-  // The gradient runs along a slowly wandering axis, bent by a soft swirl,
-  // so the colours drift around the ball instead of sitting in bands.
-  float s=snoise(vObj*0.85+vec3(uTime*0.16,-uTime*0.11,uTime*0.07))*0.5+0.5;
-  vec3 axis=normalize(vec3(sin(uTime*0.23)*0.7,1.0,cos(uTime*0.19)*0.5));
-  float band=clamp(dot(normalize(vObj),axis)*0.5+0.5+(s-0.5)*0.7,0.0,1.0);
-  vec3 col=mix(cDeep,cRose,smoothstep(0.0,0.22,band));
-  col=mix(col,cClay,smoothstep(0.25,0.52,band));
-  col=mix(col,cAmber,smoothstep(0.55,0.82,band));
-  col=mix(col,cCream,smoothstep(0.86,1.0,band)*0.8);
-  // Ripple crests catch light as you speak.
-  col+=cAmber*max(vDisp,0.0)*uLevel*0.9;
-  // Key light from the top left, soft fill, so it reads as a solid ball.
-  vec3 L=normalize(vec3(-0.5,0.75,0.6));
-  float diff=max(dot(n,L),0.0);
-  // Shadows fall into plum rather than black.
-  vec3 lit=mix(cDeep*0.55,col*1.08,0.35+0.65*diff);
-  vec3 H=normalize(L+vView);
-  lit+=cCream*pow(max(dot(n,H),0.0),36.0)*0.55;
-  // Faint globe lines: parallels and meridians.
-  float lat=asin(clamp(normalize(vObj).y,-1.0,1.0));
-  float lon=atan(vObj.z,vObj.x);
-  float gl=max(1.0-smoothstep(0.0,0.035,abs(fract(lat*7.0/3.14159)-0.5)*2.0-0.93),
-               1.0-smoothstep(0.0,0.035,abs(fract(lon*6.0/3.14159)-0.5)*2.0-0.93));
-  lit=mix(lit,cCream,gl*0.08);
-  // Rim glow, brighter when you're loud.
-  float fr=pow(1.0-max(dot(n,vView),0.0),2.4);
-  lit+=mix(cRose,cAmber,0.6)*fr*(0.55+uLevel*0.9);
-  gl_FragColor=vec4(lit,1.0);
-}`;
-
-const DOT_VERT = /* glsl */ `
-uniform float uTime;
-uniform float uLevel;
-uniform float uDpr;
-attribute float aSeed;
-varying float vSeed;
-void main(){
-  vSeed=aSeed;
-  float r=1.0+0.16+uLevel*0.32+sin(uTime*1.7+aSeed*20.0)*0.025*(1.0+uLevel*3.0);
-  vec4 mv=modelViewMatrix*vec4(position*r,1.0);
-  gl_Position=projectionMatrix*mv;
-  gl_PointSize=(1.1+aSeed*1.2+uLevel*1.4)*uDpr;
-}`;
-
-const DOT_FRAG = /* glsl */ `
-uniform float uLevel;
-uniform vec3 cAmber;uniform vec3 cCream;
-varying float vSeed;
-void main(){
-  vec2 c=gl_PointCoord-0.5;
-  float a=smoothstep(0.5,0.1,length(c));
-  gl_FragColor=vec4(mix(cAmber,cCream,vSeed),a*(0.12+uLevel*0.6));
+  vec2 p=vUv;
+  float r=length(p);
+  vec2 dir=r>0.0001?p/r:vec2(1.0,0.0);
+  // The edge ripples with your voice.
+  float wob=snoise(vec3(dir*1.3,uTime*0.9))*(0.012+uLevel*0.075)+snoise(vec3(dir*2.2,uTime*1.4))*uLevel*0.018;
+  float R=0.64+uLevel*0.06+wob;
+  float aa=fwidth(r)*1.2;
+  float inside=1.0-smoothstep(R-aa,R+aa,r);
+  // Flat colour fields drifting inside the disc.
+  float a=snoise(vec3(p*1.1,uTime*0.22))*0.5+0.5;
+  float b=snoise(vec3(p*1.4+3.7,uTime*0.3))*0.5+0.5;
+  vec3 col=mix(cRose,cClay,smoothstep(0.2,0.65,a));
+  col=mix(col,cAmber,smoothstep(0.45,0.85,b)*0.85);
+  col=mix(col,cCream,smoothstep(0.75,1.0,a*b*1.6)*0.5);
+  // A soft halo just outside the edge.
+  float halo=exp(-max(r-R,0.0)*11.0)*(1.0-inside)*(0.22+uLevel*0.5);
+  vec3 glow=mix(cClay,cAmber,0.4);
+  // Straight (not premultiplied) colour, so the halo never darkens the screen.
+  vec3 rgb=mix(glow,col,inside);
+  float alpha=inside+halo;
+  gl_FragColor=vec4(rgb,clamp(alpha,0.0,1.0));
 }`;
 
 // Colours go to the shader as they are written (sRGB), with no conversion.
@@ -138,71 +75,37 @@ const hex = (h: string) => {
 export function Globe({ level, heard, size }: { level: number; heard: boolean; size: number }) {
   const host = useRef<HTMLDivElement>(null);
   const target = useRef(level);
-  target.current = heard ? Math.max(level, 0.06) : level;
+  target.current = heard ? Math.max(level, 0.05) : level;
 
   useEffect(() => {
     const el = host.current;
     if (!el) return;
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, premultipliedAlpha: true });
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, premultipliedAlpha: false });
     } catch {
-      return; // no WebGL: the notch still shows the words
+      return;
     }
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    renderer.setPixelRatio(dpr);
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     renderer.setSize(size, size);
     renderer.setClearColor(0x000000, 0);
     el.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 20);
-    camera.position.set(0, 0, 6.2);
-
-    const colours = {
-      cCream: { value: hex("#fff1d6") },
-      cAmber: { value: hex("#ffb84d") },
-      cClay: { value: hex("#f07a52") },
-      cRose: { value: hex("#e0567f") },
-      cDeep: { value: hex("#7a2f6b") },
-    };
+    const camera = new THREE.Camera();
     const uTime = { value: 0 };
     const uLevel = { value: 0 };
-
-    const ball = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(1, 48),
-      new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms: { uTime, uLevel, ...colours } }),
-    );
-    scene.add(ball);
-
-    // A fibonacci shell of dots around the ball.
-    const N = 360;
-    const pos = new Float32Array(N * 3);
-    const seed = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      const y = 1 - (2 * (i + 0.5)) / N;
-      const r = Math.sqrt(1 - y * y);
-      const th = i * Math.PI * (3 - Math.sqrt(5));
-      pos.set([Math.cos(th) * r, y, Math.sin(th) * r], i * 3);
-      const h = Math.sin(i * 12.9898) * 43758.5453;
-      seed[i] = h - Math.floor(h);
-    }
-    const dotsGeo = new THREE.BufferGeometry();
-    dotsGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    dotsGeo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
-    const dots = new THREE.Points(
-      dotsGeo,
+    const quad = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 2),
       new THREE.ShaderMaterial({
-        vertexShader: DOT_VERT,
-        fragmentShader: DOT_FRAG,
-        uniforms: { uTime, uLevel, uDpr: { value: dpr }, cAmber: colours.cAmber, cCream: colours.cCream },
+        vertexShader: VERT,
+        fragmentShader: FRAG,
         transparent: true,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
+        depthTest: false,
+        uniforms: { uTime, uLevel, cCream: { value: hex("#fff1d6") }, cAmber: { value: hex("#ffb84d") }, cClay: { value: hex("#e8704c") }, cRose: { value: hex("#d9577a") } },
       }),
     );
-    scene.add(dots);
-    ball.rotation.z = dots.rotation.z = 0.35; // a tilted axis, like a globe
+    scene.add(quad);
 
     let raf = 0;
     let last = performance.now();
@@ -211,26 +114,17 @@ export function Globe({ level, heard, size }: { level: number; heard: boolean; s
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       const want = Math.min(1, Math.max(0, target.current));
-      // quick to rise, slow to settle
-      lvl += (want - lvl) * (want > lvl ? 0.35 : 0.06);
+      lvl += (want - lvl) * (want > lvl ? 0.3 : 0.06);
       uLevel.value = lvl;
-      uTime.value += dt * (1 + lvl * 2.2);
-      ball.rotation.y += dt * (0.35 + lvl * 0.9);
-      dots.rotation.y -= dt * (0.22 + lvl * 0.6);
-      // breathe gently when quiet, swell when loud
-      const sc = 1 + Math.sin(now / 900) * 0.025 + lvl * 0.1;
-      ball.scale.setScalar(sc);
+      uTime.value += dt * (1 + lvl * 1.5);
       renderer.render(scene, camera);
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
-
     return () => {
       cancelAnimationFrame(raf);
-      ball.geometry.dispose();
-      (ball.material as THREE.Material).dispose();
-      dotsGeo.dispose();
-      (dots.material as THREE.Material).dispose();
+      quad.geometry.dispose();
+      (quad.material as THREE.Material).dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();

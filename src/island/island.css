@@ -96,17 +96,8 @@ body { font-family: "Geist Variable", -apple-system, system-ui, sans-serif; -web
 .orb-sm-halo { position: absolute; inset: 0; border-radius: 50%; background: #d97757; }
 .act-txt b.two { white-space: normal; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; font-size: 13px; line-height: 1.35; font-weight: 500; }
 
-/* Listening: a 3D globe under the notch, words either side of it */
-.globe-clip { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; pointer-events: none; }
-.globe { position: absolute; left: 50%; will-change: transform; }
-.globe-gl { position: relative; }
+/* Listening: a soft orb floating under the notch, straight on the screen */
+.globe { position: absolute; left: 50%; display: flex; flex-direction: column; align-items: center; pointer-events: none; will-change: transform; }
 .globe-gl canvas { display: block; }
-.globe-glow { position: absolute; inset: -10px; border-radius: 50%; pointer-events: none; transition: transform .12s ease-out;
-  background: radial-gradient(circle, rgba(217, 119, 87, 0.42) 0%, rgba(194, 69, 110, 0.18) 42%, transparent 68%); }
-.listen { display: flex; align-items: center; width: 100%; min-width: 0; }
-.listen-side { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.listen-side.right { align-items: flex-end; text-align: right; }
-.listen-side b { font-size: 14px; font-weight: 600; letter-spacing: -0.005em; white-space: nowrap;
-  background: linear-gradient(90deg, #faf3e6, #ffb340 45%, #d97757 85%); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.listen-side small { font-size: 11.5px; color: #8e8e93; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.listen-gap { flex-shrink: 0; }
+.globe-hint { margin-top: -6px; font-size: 11.5px; font-weight: 500; color: #fff; white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75), 0 0 8px rgba(0, 0, 0, 0.5); }

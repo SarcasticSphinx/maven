@@ -60,9 +60,9 @@ const OPEN_W = 640;
 const EAR = 46;
 const ACTIVITY_W = 460;
 const ACTIVITY_H = 66;
-// Listening: a taller activity with the globe hanging under the notch.
-const LISTEN_H = 96;
-const GLOBE = 104;
+// Listening: the notch stays its own size and a soft orb floats under it,
+// straight on the screen, with no panel behind it.
+const GLOBE = 88;
 // The globe drops out from behind the notch with a little overshoot.
 const POP: Transition = { type: "spring", stiffness: 260, damping: 15, mass: 0.8 };
 
@@ -115,17 +115,19 @@ export function Island() {
 
   // While the board is hidden, the notch grows into a live activity that shows
   // Maven listening, thinking or speaking.
-  const activity = !open && live && !live.board && (live.notice || live.listening || live.caption || !live.ended) ? live : null;
-  const closedW = activity ? ACTIVITY_W : notch.width + (live ? EAR * 2 : 0);
+  const shown = !open && live && !live.board && (live.notice || live.listening || live.caption || !live.ended) ? live : null;
+  const listening = shown && !shown.notice ? shown.listening ?? null : null;
+  // While listening the notch itself doesn't grow: the orb floats below it.
+  const activity = listening ? null : shown;
+  const closedW = activity ? ACTIVITY_W : listening ? notch.width : notch.width + (live ? EAR * 2 : 0);
   const width = open ? OPEN_W : closedW;
   // Long sentences get more lines rather than being cut off (about 52 characters a line).
   const longText = activity ? activity.notice || (!activity.listening && activity.speaking ? activity.caption : "") || "" : "";
   const lines = longText ? Math.min(4, Math.max(1, Math.ceil(longText.length / 52))) : 0;
-  const listening = activity && !activity.notice ? activity.listening ?? null : null;
   const height = open
     ? Math.max(notch.height + 8, panelH)
     : activity
-      ? notch.height + (lines ? 30 + lines * 18 : listening ? LISTEN_H : ACTIVITY_H)
+      ? notch.height + (lines ? 30 + lines * 18 : ACTIVITY_H)
       : notch.height;
   useEffect(() => void api.islandPanel(OPEN_W, Math.max(panelH, 120)).catch(() => {}), [panelH]);
   useEffect(() => void api.islandClosed(closedW).catch(() => {}), [closedW]);
@@ -137,6 +139,27 @@ export function Island() {
 
   return (
     <div className="stage">
+      {/* Listening: a soft orb slides out from behind the notch and floats
+          under it on the screen itself, rippling with your voice. */}
+      <AnimatePresence>
+        {listening && (
+          <motion.div
+            key="globe"
+            className="globe"
+            style={{ top: notch.height + 4, marginLeft: -GLOBE / 2 }}
+            initial={{ y: -GLOBE, scale: 0.4, opacity: 0 }}
+            animate={{ y: 0, scale: 1, opacity: 1, transition: POP }}
+            exit={{ y: -GLOBE, scale: 0.4, opacity: 0, transition: { duration: 0.26, ease: [0.5, 0, 0.75, 0] } }}
+          >
+            <Globe level={listening.level} heard={!!listening.text} size={GLOBE} />
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.small key={listenHint(listening, !!live?.greeting)} className="globe-hint" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
+                {listenHint(listening, !!live?.greeting)}
+              </motion.small>
+            </AnimatePresence>
+          </motion.div>
+        )}
+      </AnimatePresence>
       <motion.div
         className={`island ${open ? "open" : ""}`}
         initial={false}
@@ -152,26 +175,6 @@ export function Island() {
       >
         <span className="shoulder left" />
         <span className="shoulder right" />
-
-        {/* Listening: a 3D globe in Maven's colours drops out from behind the
-            notch and ripples with your voice. Clipped to the island's shape. */}
-        <div className="globe-clip">
-          <AnimatePresence>
-            {listening && (
-              <motion.div
-                key="globe"
-                className="globe"
-                style={{ top: notch.height + (LISTEN_H - GLOBE) / 2 - 4, marginLeft: -GLOBE / 2 }}
-                initial={{ y: -(notch.height + GLOBE), scale: 0.3, opacity: 0.4 }}
-                animate={{ y: 0, scale: 1, opacity: 1, transition: POP }}
-                exit={{ y: -(notch.height + GLOBE), scale: 0.3, opacity: 0, transition: { duration: 0.28, ease: [0.5, 0, 0.75, 0] } }}
-              >
-                <div className="globe-glow" style={{ transform: `scale(${1 + Math.min(1, listening.level) * 0.35})` }} />
-                <Globe level={listening.level} heard={!!listening.text} size={GLOBE} />
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
 
         {/* Live activity: Maven listening / thinking / speaking, board hidden */}
         <AnimatePresence>
@@ -191,7 +194,7 @@ export function Island() {
 
         {/* Closed: live activity ears beside the notch */}
         <AnimatePresence>
-          {!open && live && !activity && (
+          {!open && live && !activity && !listening && (
             <motion.div className="ears" style={{ height: notch.height }} initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: 0.12 } }} exit={{ opacity: 0, transition: { duration: 0.1 } }}>
               <div className="ear">
                 <Mark size={18} pulse={!live.speaking && !live.ended} />
@@ -443,8 +446,6 @@ function Activity({ live }: { live: BoardState }) {
       </div>
     );
   }
-  const l = live.listening;
-  if (l) return <ListenRow heard={!!l.text} hold={!!l.hold} greeting={!!live.greeting} />;
   const mode = live.speaking && !live.paused ? "speak" : live.paused ? "paused" : "think";
   const main =
     mode === "speak" || mode === "paused"
@@ -479,34 +480,9 @@ function Activity({ live }: { live: BoardState }) {
   );
 }
 
-/**
- * The words either side of the listening globe (the globe itself is drawn by
- * the island so it can drop out from behind the notch). What you say is never
- * shown, only that Maven is hearing you.
- */
-function ListenRow({ heard, hold, greeting }: { heard: boolean; hold: boolean; greeting: boolean }) {
-  const status = heard ? "Hearing you" : greeting ? "Hi there" : "Listening";
-  const sub = hold ? "let go to send" : heard ? "pause to send" : greeting ? "ask, or circle a thing" : "anything else? ask";
-  return (
-    <div className="listen">
-      <div className="listen-side">
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.b key={status} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.18 }}>
-            {status}
-          </motion.b>
-        </AnimatePresence>
-        <small>Maven</small>
-      </div>
-      <div className="listen-gap" style={{ width: GLOBE + 8 }} />
-      <div className="listen-side right">
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.small key={sub} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.18 }}>
-            {sub}
-          </motion.small>
-        </AnimatePresence>
-      </div>
-    </div>
-  );
+/** The one plain line under the listening orb. What you say is never shown. */
+function listenHint(l: { text: string; hold?: boolean }, greeting: boolean) {
+  return l.hold ? "let go to send" : l.text ? "pause to send" : greeting ? "ask, or circle a thing" : "listening";
 }
 
 function StatusLine({ live }: { live: BoardState | null }) {
