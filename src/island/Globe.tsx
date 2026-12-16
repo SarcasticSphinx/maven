@@ -39,7 +39,8 @@ const FRAG = /* glsl */ `
 uniform vec2 uRes;      // canvas size, device pixels
 uniform float uCell;    // dot pitch, device pixels
 uniform float uTime;
-uniform float uLevel;
+uniform float uLevel;   // voice, 0..1, already boosted
+uniform float uKick;    // a burst on each new syllable, 0..1
 uniform float uAppear;
 uniform float uSize;    // 0..1 growth while appearing
 uniform vec3 cCream;uniform vec3 cAmber;uniform vec3 cClay;uniform vec3 cRose;uniform vec3 cDeep;
@@ -50,38 +51,53 @@ mat3 rotX(float a){ float c=cos(a),s=sin(a); return mat3(1.0,0.0,0.0, 0.0,c,s, 0
 
 float radius(vec2 q){
   float ang=atan(q.y,q.x);
-  float wob=snoise(vec3(cos(ang)*1.2,sin(ang)*1.2,uTime*0.9))*uLevel*0.05;
-  return (0.6+uLevel*0.07+wob)*uSize;
+  vec2 d=vec2(cos(ang),sin(ang));
+  float wob=snoise(vec3(d*1.3,uTime*1.4))*(0.006+uLevel*0.07)+snoise(vec3(d*2.6,uTime*2.3))*uKick*0.05;
+  return (0.58+uLevel*0.08+uKick*0.03+wob)*uSize;
 }
 
-// The sphere's colour at a point of the canvas (-1..1), lit and shiny.
+// The sphere's colour at a point of the canvas (-1..1): a liquid, marbled
+// inside under a glossy shell.
 vec3 sphere(vec2 q, out float inside){
   float R=radius(q);
   float r=length(q)/R;
-  inside=1.0-smoothstep(0.96,1.0,r);
+  inside=1.0-smoothstep(0.97,1.0,r);
   if(r>=1.0) return vec3(0.0);
   vec3 n=vec3(q/R,sqrt(1.0-r*r));
-  vec3 o=rotX(0.35)*rotY(uTime*0.45)*n;
+  vec3 o=rotX(0.35)*rotY(uTime*0.4)*n;
   float t=uTime;
-  // the gradient drifts around the ball
-  float s=snoise(o*0.9+vec3(t*0.15,-t*0.1,t*0.07))*0.5+0.5;
-  float band=clamp(dot(o,normalize(vec3(sin(t*0.2)*0.6,1.0,0.3)))*0.5+0.5+(s-0.5)*0.7,0.0,1.0);
-  vec3 col=mix(cRose,cClay,smoothstep(0.2,0.5,band));
-  col=mix(col,cAmber,smoothstep(0.55,0.88,band));
-  col=mix(col,cCream,smoothstep(0.9,1.0,band)*0.45);
-  // soft dark clouds drifting over it
-  float cl=snoise(o*1.7+vec3(0.0,t*0.25,t*0.12));
-  col*=mix(0.4,1.0,smoothstep(-0.55,-0.05,cl));
-  // light from the top left, a shiny highlight, a bright rim
+  // Domain-warped flow: the colours fold and swirl like liquid, harder when you speak.
+  float w=0.45+uLevel*0.5;
+  vec3 warp=vec3(snoise(o*1.1+vec3(t*0.3,0.0,0.0)),snoise(o*1.1+vec3(5.2,t*0.27,1.3)),snoise(o*1.1+vec3(2.1,7.7,t*0.33)));
+  vec3 m=o+warp*w;
+  float flow=snoise(m*1.3+vec3(0.0,t*0.2,0.0))*0.5+0.5;
+  float band=clamp(m.y*0.32+0.5+(flow-0.5)*0.9,0.0,1.0);
+  vec3 col=mix(cDeep,cRose,smoothstep(0.0,0.25,band));
+  col=mix(col,cClay,smoothstep(0.25,0.5,band));
+  col=mix(col,cAmber,smoothstep(0.5,0.8,band));
+  col=mix(col,cCream,smoothstep(0.86,1.0,band)*0.6);
+  // thin bright veins where the flow folds
+  float vein=1.0-smoothstep(0.0,0.06,abs(snoise(m*2.2-vec3(t*0.35))));
+  col+=mix(cAmber,cCream,0.5)*vein*(0.25+uLevel*0.5);
+  // soft dark lenses drifting through
+  float cl=snoise(m*1.5+vec3(0.0,t*0.3,t*0.15));
+  col*=mix(0.35,1.0,smoothstep(-0.6,-0.1,cl));
+  // lighting: a glossy shell
   vec3 L=normalize(vec3(-0.45,0.6,0.65));
   float diff=max(dot(n,L),0.0);
-  col*=0.6+0.85*diff;
+  col*=0.55+0.7*diff;
   vec3 H=normalize(L+vec3(0.0,0.0,1.0));
-  col+=cCream*(pow(max(dot(n,H),0.0),28.0)*0.9+pow(max(dot(n,H),0.0),6.0)*0.1);
-  col+=mix(cRose,cAmber,0.5)*pow(1.0-n.z,3.0)*(0.5+uLevel*0.8);
-  // edges fade like a lens
-  col*=mix(0.55,1.0,smoothstep(1.0,0.7,r));
-  return col*(1.15+uLevel*0.35);
+  float nh=max(dot(n,H),0.0);
+  col+=cCream*(pow(nh,60.0)*1.6+pow(nh,14.0)*0.45+pow(nh,4.0)*0.08);
+  // a second, smaller glint low on the right, and a glassy reflection band
+  vec3 L2=normalize(vec3(0.6,-0.45,0.65));
+  col+=cCream*pow(max(dot(n,normalize(L2+vec3(0.0,0.0,1.0))),0.0),90.0)*0.7;
+  float sweep=smoothstep(0.08,0.0,abs(n.y*0.8+n.x*0.6-0.55+sin(t*0.5)*0.05));
+  col+=cCream*sweep*0.12*n.z;
+  // bright rim
+  col+=mix(cRose,cAmber,0.55)*pow(1.0-n.z,2.6)*(0.55+uLevel*1.0);
+  col*=mix(0.6,1.0,smoothstep(1.0,0.7,r));
+  return col*(1.12+uLevel*0.25+uKick*0.2);
 }
 
 void main(){
@@ -91,8 +107,17 @@ void main(){
   vec2 q=cc/uRes*2.0-1.0;
   vec2 p=frag/uRes*2.0-1.0;
 
+  // While you speak the dots scramble: each one briefly shows a nearby
+  // colour, and some flicker, many times a second.
+  float tick=floor(uTime*18.0);
+  float h1=hash(cell+tick);
+  float h2=hash(cell*1.7+tick+3.1);
+  float sc=uLevel*0.75+uKick*0.6;
+  vec2 jit=(vec2(h1,h2)-0.5)*sc*0.12*step(1.0-sc*0.8,hash(cell+tick*1.3));
   float inside;
-  vec3 col=sphere(q,inside);
+  vec3 col=sphere(q+jit,inside);
+  col*=1.0+(h1-0.5)*sc*0.9;
+
   // Dots fill in from the top, a few at a time, as the globe appears.
   float R=radius(q);
   float order=(0.5-q.y/max(R,0.01)*0.5)*0.75+hash(cell)*0.25;
@@ -106,9 +131,9 @@ void main(){
   float dotMask=1.0-smoothstep(-0.06,0.06,d);
   vec3 lit=col*dotMask*inside;
 
-  // a smooth glow behind the dots
+  // a smooth glow behind the dots, pulsing with your voice
   float rr=length(p);
-  float g=exp(-max(rr-R*0.6,0.0)*5.0)*(0.45+uLevel*0.4)*uAppear;
+  float g=exp(-max(rr-R*0.6,0.0)*(5.0-uLevel*1.5))*(0.45+uLevel*0.6+uKick*0.4)*uAppear;
   vec3 glow=mix(cClay,cAmber,0.45)*g*0.6;
 
   vec3 c=lit+glow;
@@ -149,6 +174,7 @@ export function Globe({ level, heard, size }: { level: number; heard: boolean; s
     const uLevel = { value: 0 };
     const uAppear = { value: 0 };
     const uSize = { value: 0.3 };
+    const uKick = { value: 0 };
     const quad = new THREE.Mesh(
       new THREE.PlaneGeometry(2, 2),
       new THREE.ShaderMaterial({
@@ -163,6 +189,7 @@ export function Globe({ level, heard, size }: { level: number; heard: boolean; s
           uLevel,
           uAppear,
           uSize,
+          uKick,
           cCream: { value: hex("#fff1d6") },
           cAmber: { value: hex("#ffb84d") },
           cClay: { value: hex("#f07a52") },
@@ -177,14 +204,23 @@ export function Globe({ level, heard, size }: { level: number; heard: boolean; s
     let raf = 0;
     let last = born;
     let lvl = 0;
+    let prev = 0;
+    let kick = 0;
     const frame = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      const want = Math.min(1, Math.max(0, target.current));
+      // Speech sits around 0.2 to 0.6 here: lift it so ordinary talking moves the globe a lot.
+      const raw = Math.min(1, Math.max(0, target.current));
+      const want = Math.min(1, Math.pow(raw, 0.6) * 1.25);
       // quick to rise, slow to settle
-      lvl += (want - lvl) * (want > lvl ? 0.3 : 0.06);
+      lvl += (want - lvl) * (want > lvl ? 0.45 : 0.07);
+      // each jump in loudness (a new syllable) gives a short burst
+      if (want - prev > 0.08) kick = Math.min(1, kick + (want - prev) * 2.2);
+      prev = want;
+      kick *= Math.pow(0.02, dt);
       uLevel.value = lvl;
-      uTime.value += dt * (1 + lvl * 1.8);
+      uKick.value = kick;
+      uTime.value += dt * (1 + lvl * 3.2 + kick * 2);
       // Build up over about a second, growing a little as it fills in.
       const t = Math.min(1, (now - born) / 1000);
       const ease = 1 - Math.pow(1 - t, 3);

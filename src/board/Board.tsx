@@ -1464,9 +1464,9 @@ export function Board() {
   useEffect(() => {
     const live = phase === "lesson" || phase === "capturing" || phase === "context";
     const heard = listen
-      ? { text: listen.text.trim() ? "…" : "", level: Math.round(listen.level * 10) / 10, hold: !!listen.hold }
+      ? { text: listen.text.trim() ? "…" : "", level: Math.round(listen.level * 20) / 20, hold: !!listen.hold }
       : dict.listening
-        ? { text: dict.got ? "…" : "", level: Math.round(dict.level * 10) / 10, hold: dict.holding() }
+        ? { text: dict.got ? "…" : "", level: Math.round(dict.level * 20) / 20, hold: dict.holding() }
         : bargeText !== null
           ? { text: bargeText.trim() ? "…" : "", level: 0.5 }
           : null;
