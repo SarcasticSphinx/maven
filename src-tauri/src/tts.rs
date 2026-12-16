@@ -57,10 +57,13 @@ pub fn available() -> bool {
     python().exists() && d.join("maven_tts.py").exists() && (mlx || onnx)
 }
 
-/// Voxi's emotion voices, converted by `maven_tts.py --install-voxi` (scripts/install-voice.sh).
+/// Voxi's emotion voices, converted by `maven_tts.py --install-voxi`
+/// (scripts/install-voice.sh): to MLX on Apple Silicon, to ONNX elsewhere.
 pub fn voxi_available() -> bool {
     let d = dir().join("voxi");
-    d.join("kokoro-v1_0.safetensors").exists() && d.join("voices/bf_neutral.safetensors").exists()
+    let mlx = d.join("kokoro-v1_0.safetensors").exists() && d.join("voices/bf_neutral.safetensors").exists();
+    let onnx = d.join("voxi.onnx").exists() && d.join("voices.npz").exists();
+    mlx || onnx
 }
 
 fn default_voice() -> &'static str {
