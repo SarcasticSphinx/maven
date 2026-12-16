@@ -1559,6 +1559,10 @@ export function Board() {
       board: !stealth,
       greeting,
       listening: notice ? null : heard,
+      // Maven is working on a reply: waiting for the model's first words, or
+      // for more of an answer it has already started. The notch shows the
+      // working globe for it (any question, first or follow-up).
+      thinking: live && !heard && !notice && !clarify && (loading || now.waiting),
       caption: stealth ? caption : "",
       notice,
     };

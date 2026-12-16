@@ -51,6 +51,8 @@ export type BoardState = {
   greeting?: boolean;
   listening?: { text: string; level: number; hold?: boolean } | null;
   caption?: string;
+  /** Maven is working on a reply (waiting on the model). */
+  thinking?: boolean;
   /** A short message: didn't hear anything, voice is off… */
   notice?: string | null;
 };
@@ -125,7 +127,7 @@ export function Island() {
   const heard = !open && live && !live.notice ? live.listening ?? null : null;
   // When you stop talking the globe stays and turns into Maven at work, until
   // the answer starts (its first spoken line, or a caption). No "Thinking…".
-  const working = useWorking(live, open, s?.quiet ?? false);
+  const working = useWorking(live, open);
   const listening = heard ?? (working ? { text: "", level: 0 } : null);
   // While the globe is up the notch itself doesn't grow: the orb floats below it.
   const activity = listening ? null : shown;
@@ -538,24 +540,38 @@ function DotLoader({ big }: { big?: boolean }) {
 }
 
 /**
- * True from the moment you stop talking until the answer begins: Maven's first
- * spoken line, a caption, or (in quiet mode, or if the voice is slow) the first
- * steps arriving. Asking again mid-lesson starts it over.
+ * True whenever Maven is working on a reply: right after you finish asking
+ * (first question or any follow-up), and whenever the answer stalls waiting
+ * for more from the model. Straight after you speak it takes over at once, so
+ * the globe never leaves; otherwise it waits a moment, so a short gap between
+ * two lines doesn't flash the globe up and away.
  */
-function useWorking(live: BoardState | null, open: boolean, quiet: boolean) {
-  const started = useRef(false);
-  const [late, setLate] = useState(false);
+function useWorking(live: BoardState | null, open: boolean) {
   const asking = !!live?.listening;
-  if (!live || asking) started.current = false;
-  if (live && (live.speaking || live.caption || live.ended || live.notice)) started.current = true;
-  const hasSteps = !!live && live.steps > 0;
-  // Steps are in but nothing is being said yet: give the voice a moment, then let go.
+  const idle = !live || open || !!live.notice || live.paused;
+  const want = !idle && !asking && !!live?.thinking;
+  // For a moment after you stop talking the globe holds on, so it doesn't
+  // blink out while your question is being sent.
+  const [grace, setGrace] = useState(false);
+  const wasAsking = useRef(false);
+  useEffect(() => {
+    if (asking) wasAsking.current = true;
+    else if (wasAsking.current) {
+      wasAsking.current = false;
+      setGrace(true);
+      const t = window.setTimeout(() => setGrace(false), 900);
+      return () => window.clearTimeout(t);
+    }
+  }, [asking]);
+  const [late, setLate] = useState(false);
   useEffect(() => {
     setLate(false);
-    if (!hasSteps || asking) return;
-    const t = window.setTimeout(() => setLate(true), quiet ? 0 : 2500);
+    if (!want) return;
+    const t = window.setTimeout(() => setLate(true), 450);
     return () => window.clearTimeout(t);
-  }, [hasSteps, asking, quiet]);
-  if (late && hasSteps) started.current = true;
-  return !!live && !open && !asking && !live.paused && !started.current;
+  }, [want]);
+  const graceNow = grace || (wasAsking.current && !asking);
+  if (idle || asking) return false;
+  // Straight after you speak it takes over at once; otherwise after a moment.
+  return graceNow ? !!live?.thinking || !live?.speaking : want && late;
 }

@@ -301,6 +301,17 @@ export class Player {
   get finishedPlaying() {
     return this.finishedFired;
   }
+
+  /**
+   * Waiting on the model: some of the answer has come in, everything received
+   * so far has been said (or the first line's voice isn't ready yet), and more
+   * is still on its way. Not while paused or set aside for a question.
+   */
+  get waiting() {
+    if (!this.steps.length || this.finishedFired || this.suspended || this.paused || this.speaking) return false;
+    if (this.quiet) return this.quietWaiting && !this.streamDone;
+    return this.ended >= this.current && (!this.streamDone || this.current < 0);
+  }
 }
 
 /** Speaking pace for each tone the lesson can ask for (1 = your normal speed). */
