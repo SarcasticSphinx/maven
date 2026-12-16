@@ -122,11 +122,15 @@ export function Island() {
   // Maven listening, thinking or speaking.
   const shown = !open && live && !live.board && (live.notice || live.listening || live.caption || !live.ended) ? live : null;
   // The globe shows every time Maven waits for you to speak, board up or not.
-  const listening = !open && live && !live.notice ? live.listening ?? null : null;
-  // While listening the notch itself doesn't grow: the orb floats below it.
+  const heard = !open && live && !live.notice ? live.listening ?? null : null;
+  // When you stop talking the globe stays and turns into Maven at work, until
+  // the answer starts (its first spoken line, or a caption). No "Thinking…".
+  const working = useWorking(live, open, s?.quiet ?? false);
+  const listening = heard ?? (working ? { text: "", level: 0 } : null);
+  // While the globe is up the notch itself doesn't grow: the orb floats below it.
   const activity = listening ? null : shown;
-  // A soft chime as the globe appears.
-  const orbUp = !!listening;
+  // A soft chime as the globe appears (not again when it starts working).
+  const orbUp = !!heard;
   useEffect(() => {
     if (orbUp) void invoke("orb_sound").catch(() => {});
   }, [orbUp]);
@@ -163,7 +167,7 @@ export function Island() {
             animate={{ scale: 1, opacity: 1, transition: POP }}
             exit={{ scale: 0.05, opacity: 0, transition: { duration: 0.24, ease: [0.5, 0, 0.75, 0] } }}
           >
-            <Globe level={listening.level} heard={!!listening.text} size={GLOBE} ball={BALL} />
+            <Globe level={listening.level} heard={!!listening.text} size={GLOBE} ball={BALL} working={!heard} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -207,7 +211,7 @@ export function Island() {
                 <Mark size={18} pulse={!live.speaking && !live.ended} />
               </div>
               <div className="ear">
-                {live.speaking && !live.paused ? <Bars /> : live.ended ? <Sparkles size={15} className="dim" /> : <Spinner />}
+                {live.speaking && !live.paused ? <Bars /> : live.ended ? <Sparkles size={15} className="dim" /> : <DotLoader />}
               </div>
             </motion.div>
           )}
@@ -236,9 +240,9 @@ export function Island() {
               <AnimatePresence initial={false}>
                 {live && (
                   <motion.div key="now" custom={1} variants={segment} initial="hidden" animate="show" exit="exit" layout className="seg now">
-                    <div className="now-art">{live.speaking && !live.paused ? <Bars big /> : <Spinner />}</div>
+                    <div className="now-art">{live.speaking && !live.paused ? <Bars big /> : <DotLoader big />}</div>
                     <div className="now-txt">
-                      <small>{live.ended ? "Lesson finished" : live.speaking ? "Explaining" : "Thinking"}</small>
+                      <small>{live.ended ? "Lesson finished" : live.paused ? "Paused" : "Explaining"}</small>
                       <span>{live.title || "Your selection"}</span>
                       <div className="track">
                         <motion.div className="fill" animate={{ width: `${live.steps ? Math.min(100, ((live.step + 1) / Math.max(live.steps, 1)) * 100) : 6}%` }} transition={SOFT} />
@@ -454,16 +458,9 @@ function Activity({ live }: { live: BoardState }) {
     );
   }
   const mode = live.speaking && !live.paused ? "speak" : live.paused ? "paused" : "think";
-  const main =
-    mode === "speak" || mode === "paused"
-      ? live.caption || live.title
-      : "Thinking…";
-  const sub =
-    mode === "think"
-      ? live.title
-      : mode === "paused"
-        ? "Paused"
-        : "";
+  // Between lines the last one stays, softly, while the next is prepared.
+  const main = live.caption || live.title;
+  const sub = mode === "paused" ? "Paused" : "";
   return (
     <div className="act-row">
       <div className="act-icon">
@@ -472,12 +469,12 @@ function Activity({ live }: { live: BoardState }) {
         ) : mode === "paused" ? (
           <Pause size={16} />
         ) : (
-          <Spinner />
+          <DotLoader big />
         )}
       </div>
       <div className="act-txt">
         <AnimatePresence mode="popLayout" initial={false}>
-          <motion.b className={mode === "speak" ? "two" : ""} key={mode === "speak" ? main : mode} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.18 }}>
+          <motion.b className={`${live.caption ? "two" : ""} ${mode === "think" ? "soft" : ""}`} key={main} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.18 }}>
             {main}
           </motion.b>
         </AnimatePresence>
@@ -488,7 +485,7 @@ function Activity({ live }: { live: BoardState }) {
 }
 
 function StatusLine({ live }: { live: BoardState | null }) {
-  const text = !live ? "Ready" : live.ended ? "Finished" : live.paused ? "Paused" : live.speaking ? "Explaining" : "Thinking";
+  const text = !live ? "Ready" : live.ended ? "Finished" : live.paused ? "Paused" : live.speaking ? "Explaining" : "Preparing";
   return (
     <span className="status">
       <motion.i className={`dot ${live && !live.ended ? "busy" : ""}`} animate={live && !live.ended ? { scale: [1, 1.5, 1] } : { scale: 1 }} transition={{ repeat: live && !live.ended ? Infinity : 0, duration: 1.2 }} />
@@ -529,6 +526,36 @@ function Bars({ big }: { big?: boolean }) {
   );
 }
 
-function Spinner() {
-  return <motion.div className="spin" animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 0.9, ease: "linear" }} />;
+/** A tiny 3 x 3 dot matrix that ripples diagonally, like a piece of the globe. */
+function DotLoader({ big }: { big?: boolean }) {
+  return (
+    <div className={`dotm ${big ? "big" : ""}`}>
+      {Array.from({ length: 9 }, (_, k) => (
+        <i key={k} style={{ animationDelay: `${((k % 3) + Math.floor(k / 3)) * 0.12}s` }} />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * True from the moment you stop talking until the answer begins: Maven's first
+ * spoken line, a caption, or (in quiet mode, or if the voice is slow) the first
+ * steps arriving. Asking again mid-lesson starts it over.
+ */
+function useWorking(live: BoardState | null, open: boolean, quiet: boolean) {
+  const started = useRef(false);
+  const [late, setLate] = useState(false);
+  const asking = !!live?.listening;
+  if (!live || asking) started.current = false;
+  if (live && (live.speaking || live.caption || live.ended || live.notice)) started.current = true;
+  const hasSteps = !!live && live.steps > 0;
+  // Steps are in but nothing is being said yet: give the voice a moment, then let go.
+  useEffect(() => {
+    setLate(false);
+    if (!hasSteps || asking) return;
+    const t = window.setTimeout(() => setLate(true), quiet ? 0 : 2500);
+    return () => window.clearTimeout(t);
+  }, [hasSteps, asking, quiet]);
+  if (late && hasSteps) started.current = true;
+  return !!live && !open && !asking && !live.paused && !started.current;
 }

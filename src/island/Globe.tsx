@@ -3,6 +3,12 @@
 // with soft dark clouds drifting across it and a shiny highlight. It builds
 // itself dot by dot from the top when it appears, and swells, brightens and
 // ripples at the edge while you speak.
+//
+// Once you stop talking it doesn't leave: it turns into Maven at work. The
+// ball draws in a little and its colours swirl faster, two comets of light
+// race round it on tilted orbits, a bright band scans down its face and
+// single dots twinkle on and off, until the first words of the answer, when
+// it sinks back into the notch.
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 
@@ -44,6 +50,8 @@ uniform float uKick;    // a soft swell on each new syllable, 0..1
 uniform float uBall;    // the ball's radius as a share of the canvas half-width
 uniform float uAppear;
 uniform float uSize;    // 0..1 growth while appearing
+uniform float uWork;    // 0..1: Maven is working out the answer
+uniform float uWorkT;   // a clock that only runs while working
 uniform vec3 cCream;uniform vec3 cAmber;uniform vec3 cClay;uniform vec3 cRose;uniform vec3 cDeep;
 ${NOISE}
 float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
@@ -54,7 +62,30 @@ float radius(vec2 q){
   float ang=atan(q.y,q.x);
   vec2 d=vec2(cos(ang),sin(ang));
   float wob=snoise(vec3(d*1.2,uTime*0.9))*(0.01+uLevel*0.07)+snoise(vec3(d*2.2,uTime*1.3))*uKick*0.04;
-  return uBall*(1.0+uLevel*0.12+uKick*0.06+wob)*uSize;
+  // working: drawn in a little, breathing slowly
+  float work=1.0-uWork*(0.16-0.03*sin(uWorkT*2.4));
+  return uBall*(1.0+uLevel*0.12+uKick*0.06+wob)*uSize*work;
+}
+
+// One orbit: a tilted ring round the ball with a comet of light running
+// along it, its tail fading behind. Returns the light at q; the far half
+// of the ring hides behind the ball.
+float orbit(vec2 q, float R, float tilt, float roll, float speed, float phase){
+  float c=cos(roll),s=sin(roll);
+  vec2 p=vec2(c*q.x+s*q.y,-s*q.x+c*q.y);
+  vec2 ab=vec2(R*1.42,R*1.42*sin(tilt));
+  vec2 e=p/ab;
+  float f=length(e)-1.0;
+  vec2 g=e/ab/max(length(e),0.0001);
+  float d=abs(f)/max(length(g),0.0001);
+  float line=1.0-smoothstep(0.018,0.042,d);
+  float th=atan(-e.y,e.x);
+  float z=sin(th);               // >0: in front of the ball
+  float behind=step(z,0.0)*step(length(q),R*1.02);
+  float head=mod(uWorkT*speed+phase,6.2831853);
+  float lag=mod(head-th,6.2831853);
+  float tail=exp(-lag*0.9);
+  return line*(0.16+tail*1.4)*(1.0-behind);
 }
 
 // The sphere's colour at a point of the canvas (-1..1): a liquid, marbled
@@ -97,6 +128,10 @@ vec3 sphere(vec2 q, out float inside){
   col+=cCream*sweep*0.12*n.z;
   // bright rim
   col+=mix(cRose,cAmber,0.55)*pow(1.0-n.z,2.6)*(0.55+uLevel*1.0);
+  // working: a bright band scans down the face, over and over
+  float scan=fract(uWorkT*0.45);
+  float sy=1.1-scan*2.2;
+  col+=mix(cAmber,cCream,0.6)*exp(-pow((n.y-sy)*7.0,2.0))*uWork*0.55*n.z;
   col*=mix(0.6,1.0,smoothstep(1.0,0.7,r));
   return col*(1.12+uLevel*0.25+uKick*0.2);
 }
@@ -126,6 +161,11 @@ void main(){
   float fresh=shown*(1.0-smoothstep(0.0,0.18,uAppear*1.12-order));
   col=col*shown+mix(cAmber,cCream,0.6)*fresh*inside*0.9;
 
+  // working: a few single dots flick on and off, like something computing
+  float tick=floor(uWorkT*7.0);
+  float tw=step(0.985,hash(cell+tick*1.37));
+  col+=cCream*tw*inside*uWork*0.7;
+
   // each light is a small rounded square in its cell
   vec2 l=(frag-cc)/uCell;
   float d=length(max(abs(l)-0.2,0.0))-0.16;
@@ -135,9 +175,17 @@ void main(){
   // a smooth glow behind the dots, breathing with your voice; it always
   // fades out well before the edge of the canvas
   float rr=length(p);
-  float g=exp(-max(rr-R*0.7,0.0)/max(R,0.001)*(2.8-uLevel*0.6))*(0.4+uLevel*0.45+uKick*0.25)*uAppear;
+  float g=exp(-max(rr-R*0.7,0.0)/max(R,0.001)*(2.8-uLevel*0.6))*(0.4+uLevel*0.45+uKick*0.25+uWork*(0.12+0.1*sin(uWorkT*2.4)))*uAppear;
   g*=1.0-smoothstep(0.7,0.98,rr);
   vec3 glow=mix(cClay,cAmber,0.45)*g*0.6;
+
+  // working: two comets of light on tilted orbits round the ball
+  float ring=0.0;
+  if(uWork>0.001){
+    ring+=orbit(q,R,0.32,0.38,2.3,0.0);
+    ring+=orbit(q,R,0.22,-0.52,-1.7,2.6)*0.8;
+  }
+  lit+=mix(cAmber,cCream,0.55)*ring*dotMask*uWork*uAppear;
 
   vec3 c=lit+glow;
   float a=clamp(max(c.r,max(c.g,c.b)),0.0,1.0);
@@ -152,10 +200,13 @@ const hex = (h: string) => {
 
 /** level: 0..1 voice loudness, updated as often as you like. */
 /** size: the canvas, in CSS pixels; ball: the ball's radius as a share of half of it (room left for the glow). */
-export function Globe({ level, heard, size, ball = 0.36 }: { level: number; heard: boolean; size: number; ball?: number }) {
+/** working: you've finished speaking and Maven is putting the answer together. */
+export function Globe({ level, heard, size, ball = 0.36, working = false }: { level: number; heard: boolean; size: number; ball?: number; working?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const target = useRef(level);
-  target.current = heard ? Math.max(level, 0.06) : level;
+  target.current = working ? 0 : heard ? Math.max(level, 0.06) : level;
+  const workRef = useRef(working);
+  workRef.current = working;
 
   useEffect(() => {
     const el = host.current;
@@ -179,6 +230,8 @@ export function Globe({ level, heard, size, ball = 0.36 }: { level: number; hear
     const uAppear = { value: 0 };
     const uSize = { value: 0.3 };
     const uKick = { value: 0 };
+    const uWork = { value: 0 };
+    const uWorkT = { value: 0 };
     const quad = new THREE.Mesh(
       new THREE.PlaneGeometry(2, 2),
       new THREE.ShaderMaterial({
@@ -194,6 +247,8 @@ export function Globe({ level, heard, size, ball = 0.36 }: { level: number; hear
           uAppear,
           uSize,
           uKick,
+          uWork,
+          uWorkT,
           uBall: { value: ball },
           cCream: { value: hex("#fff1d6") },
           cAmber: { value: hex("#ffb84d") },
@@ -227,9 +282,13 @@ export function Globe({ level, heard, size, ball = 0.36 }: { level: number; hear
       prev = want;
       kickTo *= Math.pow(0.08, dt);
       kick += (kickTo - kick) * (1 - Math.pow(0.002, dt));
+      // Ease into and out of working over about half a second.
+      const w = workRef.current ? 1 : 0;
+      uWork.value += (w - uWork.value) * (1 - Math.pow(0.002, dt));
+      uWorkT.value += dt * uWork.value;
       uLevel.value = lvl;
       uKick.value = kick;
-      uTime.value += dt * (1 + lvl * 1.8 + kick * 0.8);
+      uTime.value += dt * (1 + lvl * 1.8 + kick * 0.8 + uWork.value * 1.4);
       // Build up over about a second, growing a little as it fills in.
       const t = Math.min(1, (now - born) / 1000);
       const ease = 1 - Math.pow(1 - t, 3);
