@@ -12,6 +12,7 @@ mod llm;
 mod selftest;
 mod evals;
 mod native;
+mod pictures;
 mod store;
 mod tts;
 
@@ -1740,6 +1741,12 @@ fn open_url(url: String) {
     }
 }
 
+/// A real picture (Wikipedia / Wikimedia Commons) for a board "image" item.
+#[tauri::command]
+async fn find_picture(query: String) -> Option<pictures::Picture> {
+    pictures::find(&query).await
+}
+
 #[tauri::command]
 fn open_settings_cmd(app: AppHandle, tab: Option<String>) {
     open_settings(&app, tab.as_deref());
@@ -1948,7 +1955,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_lesson, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheet_label, lesson_live, close_sheets, set_wires, hide_main_board, native_call, annotate,
             clear_annotations, keep, get_settings, save_settings, get_models, key_status, set_key,
-            spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url,
+            spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url, find_picture,
             open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,
             learning_check, propose_line, append_profile_line, start_interview, test_key,
             grow_board, island_panel, island_closed, island_collapse, island_info, orb_sound, lasso_done, lasso_cancel, lasso_log

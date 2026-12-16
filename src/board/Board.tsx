@@ -363,6 +363,11 @@ export function Board() {
         setPhase("lesson");
         setStatus((s) => ({ ...s, model: p.model, note: p.note, source: p.source, title: p.title }));
       }),
+      // A real picture landed on a board: its page joins the lesson's sources.
+      on<{ url: string; title: string }>("lesson:picture", (p) => {
+        if (!p?.url) return;
+        setSources((had) => (had.some((h) => h.url === p.url) ? had : [...had, { url: p.url, title: p.title }].slice(0, 10)));
+      }),
       on<{ id: string; title: string; aside?: boolean }>("lesson:title", (p) => {
         if (!p.aside || !p.title) return;
         if (asideId.current ? p.id !== asideId.current : !asidePending.current) return;

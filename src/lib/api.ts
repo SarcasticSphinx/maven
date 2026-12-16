@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PlotAxis, PlotMark, PlotSeries } from "../board/plot";
 
+export type Picture = { url: string; width: number; height: number; page: string; title: string; credit: string };
+
 export type BoardItem = {
   type: string;
   id?: string;
@@ -38,6 +40,7 @@ export type BoardItem = {
   on?: string | string[]; // focus3d: the part(s) to fly to ("all" or nothing = whole scene)
   spin?: boolean; // model3d: slow turntable
   history?: unknown[]; // scene: every version of it the lesson sent, oldest first
+  query?: string; // image: what to look for ("Voyager 1 spacecraft")
 };
 
 export type Model3DObject = {
@@ -190,6 +193,8 @@ export const api = {
   writeFile: (name: string, body: string) => invoke("write_file", { name, body }),
   openPath: (which: string) => invoke("open_path", { which }),
   openUrl: (url: string) => invoke("open_url", { url }),
+  /** A real picture for a board "image" item (Wikipedia / Wikimedia Commons), or null. */
+  findPicture: (query: string) => invoke<Picture | null>("find_picture", { query }),
   openSettings: (tab?: string) => invoke("open_settings_cmd", { tab }),
   extStatus: () => invoke<boolean>("ext_status"),
   interviewDraft: (answers: { q: string; a: string }[]) =>

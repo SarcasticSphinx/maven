@@ -76,6 +76,13 @@ function resumeSpeech() {
     if (cmd === "plugin:event|unlisten") return;
     if (cmd === "plugin:event|emit") { emit(args.event, args.payload); return; }
     if (cmd === "plugin:event|emit_to") { emit(args.event, args.payload); return; }
+    if (cmd === "find_picture") {
+      // A stand-in photo: a soft gradient with the query written on it.
+      const q = String(args.query ?? "");
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="560"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d3557"/><stop offset="1" stop-color="#457b9d"/></linearGradient></defs><rect width="800" height="560" fill="url(#g)"/><circle cx="560" cy="200" r="90" fill="#f1c453"/><text x="40" y="510" fill="#fff" font-size="40" font-family="sans-serif">${q}</text></svg>`;
+      await new Promise((r) => setTimeout(r, 500));
+      return { url: `data:image/svg+xml;base64,${btoa(svg)}`, width: 800, height: 560, page: `https://en.wikipedia.org/wiki/${encodeURIComponent(q.replace(/ /g, "_"))}`, title: `${q} – Wikipedia`, credit: "NASA/JPL · Public domain" };
+    }
     if (cmd === "plugin:window|outer_position") return { x: 0, y: 0 };
     if (cmd === "plugin:window|scale_factor") return 1;
     if (cmd === "lasso_done") { (window as any).__lastLasso = args; (window as any).onLassoDone?.(args); return null; }
@@ -172,6 +179,10 @@ const STEPS = [
   { say: "An attacker's page hides a form or an image that points at a site you're logged in to.", board: [{ type: "box", id: "att", text: "Attacker posts", color: "red" }, { type: "box", id: "vic", text: "Victim browser", color: "blue" }, { type: "arrow", from: "att", to: "vic", text: "hidden form or img" }], screen: [{ type: "highlight", text: "automatically sends", color: "yellow" }] },
   { say: "Your browser sends the request and automatically attaches your session cookie, so the shop thinks it's you.", board: [{ type: "box", id: "shop", text: "Shop site (logged in)", shape: "cylinder", color: "green" }, { type: "arrow", from: "vic", to: "shop", text: "auto-sends session cookie" }] },
   { say: "The fix is a token the attacker's page can't read.", board: [{ type: "write", id: "fix", text: "fix: token attacker can't read", color: "green" }, { type: "underline", target: "fix" }, { type: "check", target: "shop" }] },
+  // ?picture: a real photo on the board, its page joins the sources.
+  ...(new URLSearchParams(location.search).has("picture")
+    ? [{ say: "Here's what the real thing looks like.", board: [{ type: "image", id: "p1", query: "Voyager 1 spacecraft", text: "Voyager 1, launched 1977" }] }]
+    : []),
 ];
 
 let lessonId = "";
