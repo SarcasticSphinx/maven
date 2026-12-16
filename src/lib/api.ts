@@ -168,7 +168,7 @@ export const api = {
   native: <T = unknown>(cmd: string, args: Record<string, unknown> = {}) => invoke<T>("native_call", { cmd, args }),
   annotate: (actions: ScreenAction[]) => invoke("annotate", { actions }),
   clearAnnotations: () => invoke("clear_annotations"),
-  keep: (args: { term: string; transcript: string[]; script: string; png?: string; as_example: boolean }) =>
+  keep: (args: { term: string; transcript: string[]; script: string; png?: string; as_example: boolean; downloads?: string }) =>
     invoke<string>("keep", { args }),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke("save_settings", { settings }),

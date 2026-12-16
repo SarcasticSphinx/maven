@@ -1374,6 +1374,10 @@ struct KeepArgs {
     script: String,
     png: Option<String>,
     as_example: bool,
+    /// A board kept at the end of a lesson: its picture also goes to ~/Downloads
+    /// (the path returned is that picture's), named after the board's number.
+    #[serde(default)]
+    downloads: Option<String>,
 }
 
 #[tauri::command]
@@ -1425,11 +1429,25 @@ async fn keep(state: tauri::State<'_, AppState>, args: KeepArgs) -> Result<Strin
     if !tags.is_empty() {
         md.push_str(&format!("Tags: {}\n\n", tags.iter().map(|t| format!("#{}", t.replace(' ', "-"))).collect::<Vec<_>>().join(" ")));
     }
+    let mut in_downloads: Option<std::path::PathBuf> = None;
     if let Some(png) = args.png.as_ref().and_then(|p| p.split(',').nth(1).map(String::from)) {
         if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(png) {
             let name = format!("{base}-board.png");
-            if std::fs::write(dir.join(&name), bytes).is_ok() {
+            if std::fs::write(dir.join(&name), &bytes).is_ok() {
                 md.push_str(&format!("![board]({name})\n\n"));
+            }
+            if let (Some(which), Some(dl)) = (args.downloads.as_deref(), dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))) {
+                let _ = std::fs::create_dir_all(&dl);
+                let stem = format!("Maven {} - {}", store::slug(&args.term), which.trim());
+                let mut file = dl.join(format!("{stem}.png"));
+                let mut k = 2;
+                while file.exists() {
+                    file = dl.join(format!("{stem} ({k}).png"));
+                    k += 1;
+                }
+                if std::fs::write(&file, &bytes).is_ok() {
+                    in_downloads = Some(file);
+                }
             }
         }
     }
@@ -1456,7 +1474,7 @@ async fn keep(state: tauri::State<'_, AppState>, args: KeepArgs) -> Result<Strin
         let body = format!("{}{}", header.trim_end(), parts.iter().map(|p| format!("\n\n## Example{}", p.trim_end())).collect::<String>());
         std::fs::write(store::path("examples.md"), body + "\n").map_err(|e| e.to_string())?;
     }
-    Ok(path.to_string_lossy().into())
+    Ok(in_downloads.unwrap_or(path).to_string_lossy().into())
 }
 
 #[tauri::command]

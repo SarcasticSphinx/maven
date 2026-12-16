@@ -121,7 +121,8 @@ export function Island() {
   // While the board is hidden, the notch grows into a live activity that shows
   // Maven listening, thinking or speaking.
   const shown = !open && live && !live.board && (live.notice || live.listening || live.caption || !live.ended) ? live : null;
-  const listening = shown && !shown.notice ? shown.listening ?? null : null;
+  // The globe shows every time Maven waits for you to speak, board up or not.
+  const listening = !open && live && !live.notice ? live.listening ?? null : null;
   // While listening the notch itself doesn't grow: the orb floats below it.
   const activity = listening ? null : shown;
   // A soft chime as the globe appears.

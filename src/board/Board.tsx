@@ -1223,8 +1223,7 @@ export function Board() {
       return;
     }
     if (cmd.kind === "keepAll") {
-      for (const b of boards) await saveBoard(b.label);
-      flash(boards.length > 1 ? "Kept all the boards" : "Kept the board");
+      await keepThenAsk(boards);
       return;
     }
     const named = cmd.nums.filter((n) => known.has(n));
@@ -1234,13 +1233,51 @@ export function Board() {
       latest.current.listenEnd();
       return;
     }
-    const keep = cmd.kind === "keep" ? new Set(named) : new Set(boards.map((b) => b.no).filter((n) => !named.includes(n)));
-    for (const b of boards) if (cmd.kind === "keep" && keep.has(b.no)) await saveBoard(b.label);
-    const closing = boards.filter((b) => !keep.has(b.no));
+    if (cmd.kind === "keep") {
+      await keepThenAsk(boards.filter((b) => named.includes(b.no)));
+      return;
+    }
+    // "Close 2 and 4": just those.
+    const closing = boards.filter((b) => named.includes(b.no));
     if (closing.length === boards.length) return void close();
     for (const b of closing) closeBoardLabel(b.label);
+  }
+
+  /** Words for a list of board numbers: "board 2", "boards 1, 3 and 5". */
+  const boardWords = (nos: number[]) =>
+    nos.length === 1 ? `board ${nos[0]}` : `boards ${nos.slice(0, -1).join(", ")} and ${nos[nos.length - 1]}`;
+
+  /**
+   * Save these boards to Downloads, say where they went, then ask whether to
+   * close the boards (yes closes them all; anything else leaves them up).
+   */
+  async function keepThenAsk(list: { no: number; label: string }[]) {
     setOffer(false);
-    if (cmd.kind === "keep") flash(`Kept ${named.length > 1 ? "boards" : "board"} ${named.join(", ")}`);
+    flash("Saving…");
+    const saved: number[] = [];
+    for (const b of list) if (await saveBoard(b.label, b.no)) saved.push(b.no);
+    if (!saved.length) {
+      speakThen("Sorry, I couldn't save that.", () => {});
+      return;
+    }
+    flash(`Saved ${boardWords(saved)} to Downloads`);
+    endAsked.current = false;
+    speakThen(`Done. I saved ${boardWords(saved)} to your Downloads folder. Shall I close the boards now?`, () => latest.current.askToClose());
+  }
+
+  /** After saving: "Shall I close the boards now?" Yes closes them; no or silence leaves them. */
+  function askToClose() {
+    if (!voiceOn.current) return;
+    dict.start({
+      wait: 8,
+      set: (t) => setQuestion(t),
+      done: (t) => {
+        const cmd = parseBoardsCommand(t);
+        if (YES.test(t) || cmd?.kind === "closeAll") void latest.current.close();
+        else if (cmd && cmd.kind !== "offer") void latest.current.applyBoards(cmd);
+        else if (!NO.test(t)) latest.current.askAside(t);
+      },
+    });
   }
 
   /** Close one board (the main board only hides while others stay). */
@@ -1252,12 +1289,26 @@ export function Board() {
     } else void api.closeSheetLabel(label).catch(() => {});
   }
 
-  /** Save a board as a note (the main board, or an extra board's picture). */
-  async function saveBoard(label: string) {
+  /** Save a board: its picture to Downloads (named by its number), and a note. */
+  async function saveBoard(label: string, no?: number): Promise<boolean> {
+    const which = `board ${no ?? (label === "board" ? mainNoRef.current : sheetNo.current.get(label)) ?? ""}`.trim();
     if (label === "board") {
-      await keep(false);
-      setMainKept(true);
-      return;
+      try {
+        const png = await canvas.current?.snapshot().catch(() => undefined);
+        await api.keep({
+          term: current?.term || status.title || selection || "lesson",
+          transcript: transcriptRef.current.filter((t) => t.kind !== "q").map((t) => t.text),
+          script: script.current.join("\n"),
+          png,
+          as_example: false,
+          downloads: which,
+        });
+        setMainKept(true);
+        return true;
+      } catch (e) {
+        flash(`Keep failed: ${e}`);
+        return false;
+      }
     }
     const req = `${label}:${Date.now()}`;
     const png = await new Promise<string | undefined>((res) => {
@@ -1267,22 +1318,31 @@ export function Board() {
         if (snaps.current.delete(req)) res(undefined);
       }, 4000);
     });
-    await saveSheet(label, png);
+    return saveSheet(label, png, undefined, which);
   }
 
-  async function saveSheet(label: string, png?: string, title?: string) {
+  /** Save an extra board. Pressed on the board itself (no `which`): say where it went. */
+  async function saveSheet(label: string, png?: string, title?: string, which?: string): Promise<boolean> {
+    const spoken = !which;
+    const name = which ?? `board ${sheetNo.current.get(label) ?? ""}`.trim();
     try {
-      const path = await api.keep({
+      await api.keep({
         term: title || sheetTitles.current.get(label) || current?.term || selection || "board",
         transcript: transcriptRef.current.filter((t) => t.kind !== "q").map((t) => t.text),
         script: script.current.join("\n"),
         png,
         as_example: false,
+        downloads: name,
       });
       void emitTo(label, "sheet:kept", { to: label }).catch(() => {});
-      flash(`Kept: ${path.split("/").slice(-1)[0]}`);
+      if (spoken) {
+        flash(`Saved ${name} to Downloads`);
+        speakThen(`Saved ${name} to your Downloads folder.`, () => {});
+      }
+      return true;
     } catch (e) {
       flash(`Keep failed: ${e}`);
+      return false;
     }
   }
 
@@ -1537,7 +1597,7 @@ export function Board() {
   };
   const clarifying = () => !!clarifyRef.current;
   const keyUp = (held: number) => dict.release(held);
-  const handlers = { holdForAsk, lassoAsk, active, askAside, asideFinished, resumeLesson, dropAside, interrupt, endOfLesson, listenEnd, handleEnd, forgetSheet, saveSheet, resetNumbers, flash, close, drill, keyUp, askText, submitLearning, openPart, askPart, closePart, partDone, askFromSheet, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
+  const handlers = { askToClose, applyBoards, holdForAsk, lassoAsk, active, askAside, asideFinished, resumeLesson, dropAside, interrupt, endOfLesson, listenEnd, handleEnd, forgetSheet, saveSheet, resetNumbers, flash, close, drill, keyUp, askText, submitLearning, openPart, askPart, closePart, partDone, askFromSheet, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
   const latest = useRef(handlers);
   latest.current = handlers;
 
@@ -1582,7 +1642,14 @@ export function Board() {
               exit={{ opacity: 0, scale: 0.8 }}
               transition={SPRING}
               disabled={mainKept}
-              onClick={() => void saveBoard("board")}
+              onClick={() =>
+                void saveBoard("board").then((ok) => {
+                  if (!ok) return;
+                  const name = `board ${mainNoRef.current ?? 1}`;
+                  flash(`Saved ${name} to Downloads`);
+                  speakThen(`Saved ${name} to your Downloads folder.`, () => {});
+                })
+              }
             >
               {mainKept ? <Check size={13} /> : null}
               {mainKept ? "Kept" : "Keep"}
@@ -1606,28 +1673,7 @@ export function Board() {
             />
           )}
         </AnimatePresence>
-        <AnimatePresence>
-          {listen && (
-            <motion.div key="listen" className="listen" initial={{ opacity: 0, y: 10, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 6, scale: 0.98 }} transition={SPRING}>
-              <div className="orb-wrap">
-                <motion.span className="orb-halo" animate={{ scale: 1 + listen.level * 0.9, opacity: 0.25 + listen.level * 0.5 }} transition={{ type: "spring", stiffness: 300, damping: 18 }} />
-                <span className="orb">
-                  <Mic size={18} />
-                </span>
-              </div>
-              <div className="listen-title">
-                {listen.hold ? (listen.text ? "Keep going, let go when you're done" : "Listening while you hold the key") : listen.text ? "Got it. Keep going, or pause to start" : "Which part? Say it, or wait a moment"}
-              </div>
-              <div className="listen-text">{selection ? `“${short(selection, 90)}”` : ""}</div>
-              <div className="row">
-                <button className="ghost" onClick={() => void api.native("stopListen", { reason: "skip" })}>
-                  Explain all
-                </button>
-                {listen.text && <button onClick={() => void api.native("stopListen", { reason: "done" })}>Done</button>}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* Listening shows as the globe under the notch, never on the board. */}
         <AnimatePresence>
           {clarify && !listen && (
             <motion.div key="clarify" className="clarify-wrap" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>

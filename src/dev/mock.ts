@@ -106,7 +106,9 @@ function resumeSpeech() {
         // Pretend the learner asks a follow-up out loud.
         const w = window as any;
         // __said: what the learner says next (a list of growing partials), used once.
-        const said: string[] = w.__said ?? ["why", "why is the", "why is the token", "why is the token secret?"];
+        // __sayNext: a queue of whole things to say, one per time Maven listens.
+        const next: string | undefined = w.__sayNext?.shift();
+        const said: string[] = next ? [next] : w.__said ?? ["why", "why is the", "why is the token", "why is the token secret?"];
         w.__said = undefined;
         const sid = args.args?.sid;
         w.__listenTimers = said.map((t, i) => setTimeout(() => emit("native", { event: "listen_partial", text: t, sid }), 700 + i * 380));
