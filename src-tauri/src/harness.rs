@@ -564,6 +564,9 @@ const SOCIAL_FILLER: &[&str] = &[
     "oh", "well", "um", "uh", "umm", "hmm", "and", "you", "yeah", "yes", "yep", "no", "nope", "please", "the", "a", "actually", "also", "pretty", "guys",
     "sir", "all", "ok", "okay", "then", "for", "now", "everyone", "everybody", "it", "is", "that", "was", "this", "morning", "how", "about", "what", "your",
     "doing", "its", "but", "hey", "hi", "hello", "been", "going", "lately", "anyway", "anyways", "back", "here", "my",
+    // how a reaction sounds ("thanks, that was really helpful")
+    "helpful", "useful", "clear", "interesting", "fun", "nice", "cool", "good", "great", "awesome", "amazing", "perfect", "brilliant", "wonderful",
+    "super", "quite", "totally", "explained", "explanation", "lesson", "answer", "one", "of", "it", "was", "were", "lot", "a",
 ];
 
 /// Words and phrases that make it a learning question (or point at the screen).
@@ -732,7 +735,7 @@ mod tests {
 
     #[test]
     fn small_talk_goes_to_the_fast_lane() {
-        for t in ["hey there, how's it going", "Hey there! How’s it going?", "hi maven", "how are you doing today", "thanks!", "thank you so much, that was helpful",
+        for t in ["hey there, how's it going", "Hey there! How’s it going?", "hi maven", "how are you doing today", "thanks!", "thank you so much, that was helpful", "thanks, that was really helpful", "that was a really clear explanation, thanks", "wow that was super useful",
                   "who are you", "what can you do", "good morning", "bye", "ok cool thanks", "what's up", "I'm good, how are you?", "see you later maven"] {
             assert_eq!(lane(t), Lane::Talk, "{t}");
         }
