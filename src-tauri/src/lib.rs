@@ -1413,13 +1413,19 @@ async fn keep(state: tauri::State<'_, AppState>, args: KeepArgs) -> Result<Strin
     let settings = state.settings.read().clone();
     let dir = store::notes_dir(&settings);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut base = format!("{}-{}", store::today(), store::slug(&args.term));
+    // A term with no letters or digits (empty, or only symbols) still gets a readable name.
+    let term = if args.term.trim().is_empty() { "Kept note".to_string() } else { args.term.trim().to_string() };
+    let topic = match store::slug(&term) {
+        s if s.is_empty() => "note".to_string(),
+        s => s,
+    };
+    let mut base = format!("{}-{}", store::today(), topic);
     let mut n = 2;
     while dir.join(format!("{base}.md")).exists() {
-        base = format!("{}-{}-{n}", store::today(), store::slug(&args.term));
+        base = format!("{}-{}-{n}", store::today(), topic);
         n += 1;
     }
-    let mut md = format!("# {}\n\n", args.term);
+    let mut md = format!("# {}\n\n", term);
     md.push_str(&format!("*Kept {}*", store::today()));
     if !title.is_empty() {
         md.push_str(&format!(" · from **{}**", title));
@@ -1440,7 +1446,7 @@ async fn keep(state: tauri::State<'_, AppState>, args: KeepArgs) -> Result<Strin
             }
             if let (Some(which), Some(dl)) = (args.downloads.as_deref(), dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))) {
                 let _ = std::fs::create_dir_all(&dl);
-                let stem = format!("Maven {} - {}", store::slug(&args.term), which.trim());
+                let stem = format!("Maven {} - {}", topic, which.trim());
                 let mut file = dl.join(format!("{stem}.png"));
                 let mut k = 2;
                 while file.exists() {

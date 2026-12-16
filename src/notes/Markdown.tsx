@@ -6,7 +6,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NotePage } from "../lib/api";
 import { dirname, fuzzy, resolveLink } from "./data";
-import { render } from "./markdown";
+import { render } from "./mdrender";
 import { api } from "../lib/api";
 
 type Props = {
