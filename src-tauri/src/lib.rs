@@ -1553,36 +1553,35 @@ fn island_closed(width: f64) {
     island::set_closed_width(width);
 }
 
-/// The chime when the listening globe appears: a soft rising pair of bell
-/// tones over a low warm note, made once and kept in the temp folder.
+/// The cue when the listening globe appears: one short, soft, rising tone
+/// (a quiet "blip", not a bell), made once and kept in the temp folder.
 #[tauri::command]
 fn orb_sound(state: tauri::State<'_, AppState>) {
     if state.settings.read().quiet {
         return;
     }
-    let path = std::env::temp_dir().join("maven-orb-v1.wav");
+    let path = std::env::temp_dir().join("maven-orb-v2.wav");
     if !path.exists() {
         let _ = std::fs::write(&path, orb_wav());
     }
-    let _ = std::process::Command::new("/usr/bin/afplay").arg("-v").arg("0.6").arg(&path).spawn();
+    let _ = std::process::Command::new("/usr/bin/afplay").arg("-v").arg("0.35").arg(&path).spawn();
 }
 
 fn orb_wav() -> Vec<u8> {
+    use std::f64::consts::PI;
     const SR: u32 = 44_100;
-    let n = (SR as f64 * 0.95) as usize;
+    let n = (SR as f64 * 0.32) as usize;
     let mut buf = vec![0f64; n];
-    // (start s, frequency Hz, loudness, decay s)
-    let notes = [(0.0, 659.25, 0.35, 0.5), (0.0, 1046.5, 0.5, 0.35), (0.075, 1567.98, 0.45, 0.4), (0.075, 2093.0, 0.12, 0.25)];
-    for (start, f, amp, decay) in notes {
-        let s0 = (start * SR as f64) as usize;
-        for i in s0..n {
-            let t = (i - s0) as f64 / SR as f64;
-            let attack = (t / 0.008).min(1.0);
-            let env = attack * (-t / decay).exp();
-            // a touch of detune for shimmer
-            let v = (2.0 * std::f64::consts::PI * f * t).sin() + 0.25 * (2.0 * std::f64::consts::PI * f * 1.003 * t).sin();
-            buf[i] += amp * env * v;
-        }
+    let mut phase = 0f64;
+    for (i, v) in buf.iter_mut().enumerate() {
+        let t = i as f64 / SR as f64;
+        // the pitch glides up a fifth in the first 70 ms, then holds
+        let f = 520.0 * (1.5f64).powf((t / 0.07).min(1.0));
+        phase += 2.0 * PI * f / SR as f64;
+        let env = (t / 0.006).min(1.0) * (-t / 0.075).exp();
+        *v = env * (phase.sin() + 0.12 * (2.0 * phase).sin());
+        // a soft low body under it
+        *v += 0.25 * (t / 0.004).min(1.0) * (-t / 0.03).exp() * (2.0 * PI * 260.0 * t).sin();
     }
     let peak = buf.iter().fold(0f64, |m, v| m.max(v.abs())).max(1e-6);
     let mut out = Vec::with_capacity(44 + n * 2);

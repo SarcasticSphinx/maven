@@ -42,12 +42,6 @@ style.textContent = `
   /* Maven's own cursor rides on its pen while it marks your screen; it lingers between strokes. */
   .pen-tip.cursor { transition: opacity .35s ease .7s }
   .pen-tip.cursor[style*="opacity: 1"] { transition: opacity .12s ease 0s }
-  #hint { position: fixed; left: 50%; top: 64px; translate: -50% -12px; padding: 9px 16px; border-radius: 999px;
-    background: rgba(31, 30, 29, .92); color: #faf9f5; font: 500 13px -apple-system, system-ui, sans-serif; letter-spacing: -.01em;
-    box-shadow: 0 10px 30px rgba(0,0,0,.25); opacity: 0; transition: opacity .25s, translate .35s cubic-bezier(.2,.9,.3,1.2); pointer-events: none; white-space: nowrap }
-  #hint kbd { font: inherit; padding: 1px 6px; margin: 0 2px; border-radius: 5px; background: rgba(255,255,255,.14) }
-  body.lasso #hint { opacity: 1; translate: -50% 0 }
-  body.lasso.drawing #hint { opacity: 0 }
   #glow { position: fixed; border-radius: 18px; pointer-events: none; opacity: 0;
     box-shadow: 0 0 0 2px rgb(var(--cur-rgb) / .85), 0 0 26px 6px rgb(var(--cur-rgb) / .45), inset 0 0 30px rgb(var(--cur-rgb) / .18);
     transition: opacity .3s ease }
@@ -69,10 +63,9 @@ svg.setAttribute("height", "100%");
 const trail = Object.assign(document.createElement("canvas"), { className: "layer" });
 const dot = Object.assign(document.createElement("div"), { id: "dot" });
 dot.innerHTML = `<svg width="22" height="24" viewBox="0 0 22 24"><path class="edge" d="M3 2.5 L16.5 14 L8.2 14.2 L3 19.5 Z"/><path class="ink" d="M3 2.5 L16.5 14 L8.2 14.2 L3 19.5 Z"/></svg>`;
-const hint = Object.assign(document.createElement("div"), { id: "hint" });
-hint.innerHTML = "Ask out loud, or circle something <span style='opacity:.5'>&nbsp;·&nbsp;</span> <kbd>esc</kbd> to cancel";
+// No words on screen while circling: the globe at the notch shows Maven is listening.
 const glow = Object.assign(document.createElement("div"), { id: "glow" });
-document.body.append(dim, wiresSvg, svg, trail, glow, dot, hint);
+document.body.append(dim, wiresSvg, svg, trail, glow, dot);
 
 const pen = new Pen();
 pen.tip = makeTip(svg, { label: "Maven", color: ACCENT });
