@@ -3,6 +3,7 @@
 // "ears" while a lesson is live. Touch the notch and it springs open like
 // Dynamic Island; the settings arrive as separate segments, one after another.
 
+import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import {
   AudioLines,
@@ -60,11 +61,12 @@ const OPEN_W = 640;
 const EAR = 46;
 const ACTIVITY_W = 460;
 const ACTIVITY_H = 66;
-// Listening: the notch stays its own size and a soft orb floats under it,
-// straight on the screen, with no panel behind it.
-const GLOBE = 88;
-// The globe drops out from behind the notch with a little overshoot.
-const POP: Transition = { type: "spring", stiffness: 260, damping: 15, mass: 0.8 };
+// Listening: the notch stays its own size and a 3D globe floats under it,
+// straight on the screen, with no panel and no words.
+const GLOBE = 100;
+// The globe grows out of the notch with a little overshoot (it builds its
+// surface piece by piece itself, see Globe).
+const POP: Transition = { type: "spring", stiffness: 300, damping: 18, mass: 0.7 };
 
 const segment = {
   hidden: { opacity: 0, y: -14, scale: 0.9, filter: "blur(8px)" },
@@ -119,6 +121,11 @@ export function Island() {
   const listening = shown && !shown.notice ? shown.listening ?? null : null;
   // While listening the notch itself doesn't grow: the orb floats below it.
   const activity = listening ? null : shown;
+  // A soft chime as the globe appears.
+  const orbUp = !!listening;
+  useEffect(() => {
+    if (orbUp) void invoke("orb_sound").catch(() => {});
+  }, [orbUp]);
   const closedW = activity ? ACTIVITY_W : listening ? notch.width : notch.width + (live ? EAR * 2 : 0);
   const width = open ? OPEN_W : closedW;
   // Long sentences get more lines rather than being cut off (about 52 characters a line).
@@ -147,10 +154,10 @@ export function Island() {
           <motion.div
             key="globe"
             className="globe"
-            style={{ top: notch.height + 4, marginLeft: -GLOBE / 2 }}
-            initial={{ y: -GLOBE, scale: 0.4, opacity: 0 }}
-            animate={{ y: 0, scale: 1, opacity: 1, transition: POP }}
-            exit={{ y: -GLOBE, scale: 0.4, opacity: 0, transition: { duration: 0.26, ease: [0.5, 0, 0.75, 0] } }}
+            style={{ top: notch.height - 6, marginLeft: -GLOBE / 2, transformOrigin: "50% 0%" }}
+            initial={{ scale: 0.05, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1, transition: POP }}
+            exit={{ scale: 0.05, opacity: 0, transition: { duration: 0.24, ease: [0.5, 0, 0.75, 0] } }}
           >
             <Globe level={listening.level} heard={!!listening.text} size={GLOBE} />
           </motion.div>

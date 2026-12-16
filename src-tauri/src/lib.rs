@@ -1553,6 +1553,59 @@ fn island_closed(width: f64) {
     island::set_closed_width(width);
 }
 
+/// The chime when the listening globe appears: a soft rising pair of bell
+/// tones over a low warm note, made once and kept in the temp folder.
+#[tauri::command]
+fn orb_sound(state: tauri::State<'_, AppState>) {
+    if state.settings.read().quiet {
+        return;
+    }
+    let path = std::env::temp_dir().join("maven-orb-v1.wav");
+    if !path.exists() {
+        let _ = std::fs::write(&path, orb_wav());
+    }
+    let _ = std::process::Command::new("/usr/bin/afplay").arg("-v").arg("0.6").arg(&path).spawn();
+}
+
+fn orb_wav() -> Vec<u8> {
+    const SR: u32 = 44_100;
+    let n = (SR as f64 * 0.95) as usize;
+    let mut buf = vec![0f64; n];
+    // (start s, frequency Hz, loudness, decay s)
+    let notes = [(0.0, 659.25, 0.35, 0.5), (0.0, 1046.5, 0.5, 0.35), (0.075, 1567.98, 0.45, 0.4), (0.075, 2093.0, 0.12, 0.25)];
+    for (start, f, amp, decay) in notes {
+        let s0 = (start * SR as f64) as usize;
+        for i in s0..n {
+            let t = (i - s0) as f64 / SR as f64;
+            let attack = (t / 0.008).min(1.0);
+            let env = attack * (-t / decay).exp();
+            // a touch of detune for shimmer
+            let v = (2.0 * std::f64::consts::PI * f * t).sin() + 0.25 * (2.0 * std::f64::consts::PI * f * 1.003 * t).sin();
+            buf[i] += amp * env * v;
+        }
+    }
+    let peak = buf.iter().fold(0f64, |m, v| m.max(v.abs())).max(1e-6);
+    let mut out = Vec::with_capacity(44 + n * 2);
+    let data_len = (n * 2) as u32;
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&SR.to_le_bytes());
+    out.extend_from_slice(&(SR * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for v in buf {
+        let x = (v / peak * 0.5 * i16::MAX as f64) as i16;
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
 #[tauri::command]
 fn island_info() -> island::Notch {
     island::info()
@@ -1878,7 +1931,7 @@ pub fn run() {
             spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url,
             open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,
             learning_check, propose_line, append_profile_line, start_interview, test_key,
-            grow_board, island_panel, island_closed, island_collapse, island_info, lasso_done, lasso_cancel, lasso_log
+            grow_board, island_panel, island_closed, island_collapse, island_info, orb_sound, lasso_done, lasso_cancel, lasso_log
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
