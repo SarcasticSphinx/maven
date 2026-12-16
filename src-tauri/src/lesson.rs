@@ -592,7 +592,11 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
             if !titled && obj.get("plan").is_some() {
                 titled = true;
                 if let Some(t) = obj.get("title").and_then(Value::as_str).map(topic_title).filter(|t| !t.is_empty()) {
-                    let _ = app2.emit("lesson:title", json!({"id": id2, "aside": aside, "title": t}));
+                    // With the subject and level: the lesson's revision page is filed by them.
+                    let _ = app2.emit(
+                        "lesson:title",
+                        json!({"id": id2, "aside": aside, "title": t, "domain": obj.get("domain").and_then(Value::as_str), "level": obj.get("level").and_then(Value::as_str)}),
+                    );
                 }
             }
             for act in gate.feed(obj, lesson_steps) {

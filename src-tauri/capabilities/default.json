@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "MAVEN windows",
-  "windows": ["board", "settings", "island", "overlay-*", "sheet-*"],
+  "windows": ["board", "settings", "notes", "island", "overlay-*", "sheet-*"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

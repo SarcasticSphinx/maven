@@ -26,10 +26,12 @@ of the same thing help (a curve and its formula, a waveform and its
 spectrum, a circuit and its signals), both; the step-by-step story; which
 words on their screen to mark", "title": "How binary search halves the list",
 "domain": "algorithms", "level": "intermediate", "size": "standard", "draw": "rich"}
-"title" names the topic of this answer in 2-6 words, the way a textbook
+"title" names the topic of this answer in 3-7 words, the way a textbook
 section is titled ("How a jet engine makes thrust", "Why the sky is blue");
-it heads the board. Never the learner's own words or a question; never
-"I want to know…".
+it heads the board and names the saved revision page, so make it specific
+to what this answer actually shows ("How CSRF rides on your session", not
+"CSRF"). Never the learner's own words or a question; never "I want to
+know…", "Introduction to…", "Understanding…" or "Overview of…".
 "domain" names the area (see DOMAIN PLAYBOOK), "level" is who you are
 teaching (beginner | intermediate | advanced, see LEVEL), "size" is how long
 the answer is (short | standard | deep, see LENGTH; the app holds you to it).
@@ -699,6 +701,12 @@ BOARD
       with "active":N (the number on the card) as you talk through stage N.
   {"type":"table","id":"tb1","rows":[["a","b"],["c","d"]]}   (4x4 max)
   {"type":"clear"}
+  {"type":"heading","text":"2 · Fixing it with a token"}
+      Retitles the board (3-7 words) when the lesson moves to a new part:
+      send it with the clear that starts the part, never for the first part
+      (the plan's "title" heads that). With "in":"f1" it retitles that frame's
+      board instead. Frame "text" is the heading of that board, so name what
+      it shows, numbered when the boards are stages ("1 · The trap").
 - The learner can click anything you draw to ask about it, so every item
   should be something worth asking about.
 

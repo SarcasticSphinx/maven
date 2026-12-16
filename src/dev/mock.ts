@@ -126,6 +126,8 @@ function resumeSpeech() {
       return true;
     }
     if (cmd === "learning_check") return null;
+    if (cmd === "notes_save_lesson") { (window as any).__savedLesson = args; return "Security/How CSRF rides on your session.maven"; }
+    if (cmd === "notes_open") return null;
     if (cmd === "start_lesson") {
       // A question asked mid-lesson: answered beside the lesson, on its own board.
       if (args.args?.aside) {
@@ -199,6 +201,7 @@ function play() {
   lessonId = id;
   stepIndex = STEPS.length;
   emit("lesson:start", { id, mode: "quick", selection: "Cross-site request forgery", model: "Claude Haiku 5.5", source: "browser", title: "Cross-site request forgery" });
+  setTimeout(() => emit("lesson:title", { id, title: "How CSRF rides on your session", domain: "security", level: "beginner" }), 200);
   STEPS.forEach((step, index) => setTimeout(() => emit("lesson:step", { id, index, step }), 400 + index * 250));
   setTimeout(() => emit("lesson:done", { id, cost: 0.0008, ttft_ms: 742, spend: 0.42, cap: 5 }), 400 + STEPS.length * 250);
 }

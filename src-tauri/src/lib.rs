@@ -12,6 +12,7 @@ mod llm;
 mod selftest;
 mod evals;
 mod native;
+mod notes;
 mod store;
 mod tts;
 
@@ -1743,6 +1744,120 @@ fn open_settings_cmd(app: AppHandle, tab: Option<String>) {
     open_settings(&app, tab.as_deref());
 }
 
+// ---------------------------------------------------------------- notes library
+
+fn notes_root(state: &AppState) -> std::path::PathBuf {
+    store::notes_dir(&state.settings.read())
+}
+
+/// The notes library window (one), opened on a page when `path` is given.
+fn open_notes(app: &AppHandle, path: Option<&str>) {
+    if let Some(w) = app.get_webview_window("notes") {
+        if let Some(p) = path {
+            let _ = w.emit("notes:open", json!({"path": p}));
+        }
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let hash = path.map(|p| format!("#{}", p.replace('%', "%25").replace(' ', "%20").replace('#', "%23"))).unwrap_or_default();
+    let mut b = WebviewWindowBuilder::new(app, "notes", WebviewUrl::App(format!("notes.html{hash}").into()))
+        .title("Maven Notes")
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(760.0, 520.0)
+        // Pages and folders are dragged with HTML5 drag and drop, which the native file-drop handler would swallow on Windows.
+        .disable_drag_drop_handler();
+    #[cfg(target_os = "macos")]
+    {
+        b = b.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+    }
+    if let Ok(w) = b.build() {
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn notes_open(app: AppHandle, path: Option<String>) {
+    open_notes(&app, path.as_deref());
+}
+
+#[tauri::command]
+fn notes_list(state: tauri::State<AppState>) -> Value {
+    notes::list(&notes_root(&state))
+}
+
+#[tauri::command]
+fn notes_read(state: tauri::State<AppState>, path: String) -> Result<String, String> {
+    std::fs::read_to_string(notes::inside(&notes_root(&state), &path)?).map_err(|e| e.to_string())
+}
+
+/// A picture in the library (a board thumbnail, an image a page shows) as a data URL.
+#[tauri::command]
+fn notes_image(state: tauri::State<AppState>, path: String) -> Result<String, String> {
+    use base64::Engine;
+    let p = notes::inside(&notes_root(&state), &path)?;
+    let mime = match p.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        _ => "image/png",
+    };
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+fn notes_write(app: AppHandle, state: tauri::State<AppState>, path: String, content: String) -> Result<(), String> {
+    notes::write_atomic(&notes::inside(&notes_root(&state), &path)?, content.as_bytes())?;
+    let _ = app.emit_to("board", "notes:changed", json!({"path": path}));
+    Ok(())
+}
+
+/// A lesson as it was taught, saved as a revision page (no model is called).
+#[tauri::command]
+fn notes_save_lesson(app: AppHandle, state: tauri::State<AppState>, page: Value, at: Option<String>, png: Option<String>) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = png.as_deref().and_then(|p| p.split(',').nth(1)).and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok());
+    let path = notes::save_lesson(&notes_root(&state), &page, at.as_deref(), bytes.as_deref())?;
+    let _ = app.emit_to("notes", "notes:changed", json!({"path": path}));
+    Ok(path)
+}
+
+#[tauri::command]
+fn notes_rename(app: AppHandle, state: tauri::State<AppState>, from: String, to: String) -> Result<String, String> {
+    let r = notes::rename(&notes_root(&state), &from, &to)?;
+    let _ = app.emit("notes:moved", json!({"from": from, "to": r}));
+    Ok(r)
+}
+
+#[tauri::command]
+fn notes_trash(state: tauri::State<AppState>, path: String) -> Result<(), String> {
+    notes::trash(&notes_root(&state), &path)
+}
+
+#[tauri::command]
+fn notes_new_folder(state: tauri::State<AppState>, parent: String, name: String) -> Result<String, String> {
+    notes::new_folder(&notes_root(&state), &parent, &name)
+}
+
+#[tauri::command]
+fn notes_new_page(state: tauri::State<AppState>, parent: String, title: String) -> Result<String, String> {
+    notes::new_page(&notes_root(&state), &parent, &title)
+}
+
+/// Show a page or folder in Finder.
+#[tauri::command]
+fn notes_reveal(state: tauri::State<AppState>, path: String) -> Result<(), String> {
+    let p = notes::inside(&notes_root(&state), &path)?;
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(&p).spawn();
+    #[cfg(not(target_os = "macos"))]
+    let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(p.parent().unwrap_or(&p)).spawn();
+    Ok(())
+}
+
 #[tauri::command]
 fn ext_status(state: tauri::State<AppState>) -> bool {
     state.ext.connected()
@@ -1949,7 +2064,7 @@ pub fn run() {
             spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url,
             open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,
             learning_check, propose_line, append_profile_line, start_interview, test_key,
-            grow_board, island_panel, island_closed, island_collapse, island_info, orb_sound, lasso_done, lasso_cancel, lasso_log
+            grow_board, notes_open, notes_list, notes_read, notes_image, notes_write, notes_save_lesson, notes_rename, notes_trash, notes_new_folder, notes_new_page, notes_reveal, island_panel, island_closed, island_collapse, island_info, orb_sound, lasso_done, lasso_cancel, lasso_log
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -2051,12 +2166,13 @@ pub fn run() {
             let spend = MenuItem::with_id(app, "spend", format!("This month: ${:.2} of ${:.2}", store::month_spend(), settings.monthly_cap), false, None::<&str>)?;
             let settings_i = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
             let interview = MenuItem::with_id(app, "interview", "Run onboarding interview", true, None::<&str>)?;
+            let notes_i = MenuItem::with_id(app, "notes", "Notes library…", true, Some("CmdOrCtrl+Shift+N"))?;
             let folder = MenuItem::with_id(app, "folder", "Open ~/Maven folder", true, None::<&str>)?;
             let perms = MenuItem::with_id(app, "perms", "Check permissions…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Maven", true, Some("CmdOrCtrl+Q"))?;
             let sep = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&explain, &spend, &sep, &settings_i, &interview, &perms, &folder, &sep2, &quit])?;
+            let menu = Menu::with_items(app, &[&explain, &spend, &sep, &notes_i, &settings_i, &interview, &perms, &folder, &sep2, &quit])?;
             let spend_item = spend.clone();
             TrayIconBuilder::with_id("maven")
                 .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
@@ -2065,6 +2181,7 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "settings" => open_settings(app, None),
+                    "notes" => open_notes(app, None),
                     "perms" => open_settings(app, Some("setup")),
                     "interview" => start_interview(app.clone()),
                     "folder" => {
