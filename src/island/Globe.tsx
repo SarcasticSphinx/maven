@@ -40,7 +40,8 @@ uniform vec2 uRes;      // canvas size, device pixels
 uniform float uCell;    // dot pitch, device pixels
 uniform float uTime;
 uniform float uLevel;   // voice, 0..1, already boosted
-uniform float uKick;    // a burst on each new syllable, 0..1
+uniform float uKick;    // a soft swell on each new syllable, 0..1
+uniform float uBall;    // the ball's radius as a share of the canvas half-width
 uniform float uAppear;
 uniform float uSize;    // 0..1 growth while appearing
 uniform vec3 cCream;uniform vec3 cAmber;uniform vec3 cClay;uniform vec3 cRose;uniform vec3 cDeep;
@@ -52,8 +53,8 @@ mat3 rotX(float a){ float c=cos(a),s=sin(a); return mat3(1.0,0.0,0.0, 0.0,c,s, 0
 float radius(vec2 q){
   float ang=atan(q.y,q.x);
   vec2 d=vec2(cos(ang),sin(ang));
-  float wob=snoise(vec3(d*1.3,uTime*1.4))*(0.006+uLevel*0.07)+snoise(vec3(d*2.6,uTime*2.3))*uKick*0.05;
-  return (0.58+uLevel*0.08+uKick*0.03+wob)*uSize;
+  float wob=snoise(vec3(d*1.2,uTime*0.9))*(0.01+uLevel*0.07)+snoise(vec3(d*2.2,uTime*1.3))*uKick*0.04;
+  return uBall*(1.0+uLevel*0.12+uKick*0.06+wob)*uSize;
 }
 
 // The sphere's colour at a point of the canvas (-1..1): a liquid, marbled
@@ -106,20 +107,20 @@ void main(){
   vec2 cc=(cell+0.5)*uCell;
   vec2 q=cc/uRes*2.0-1.0;
   vec2 p=frag/uRes*2.0-1.0;
+  float R=radius(q);
 
-  // While you speak the dots scramble: each one briefly shows a nearby
-  // colour, and some flicker, many times a second.
-  float tick=floor(uTime*18.0);
-  float h1=hash(cell+tick);
-  float h2=hash(cell*1.7+tick+3.1);
-  float sc=uLevel*0.75+uKick*0.6;
-  vec2 jit=(vec2(h1,h2)-0.5)*sc*0.12*step(1.0-sc*0.8,hash(cell+tick*1.3));
+  // While you speak the picture flows under the dots: a smooth, slowly
+  // turning displacement, a soft shimmer across neighbouring dots, and
+  // gentle rings travelling out from the centre on each syllable.
+  float sc=uLevel;
+  vec2 flowOff=vec2(snoise(vec3(q/uBall*1.6,uTime*0.8)),snoise(vec3(q/uBall*1.6+9.0,uTime*0.8)))*sc*uBall*0.1;
   float inside;
-  vec3 col=sphere(q+jit,inside);
-  col*=1.0+(h1-0.5)*sc*0.9;
+  vec3 col=sphere(q+flowOff,inside);
+  col*=1.0+snoise(vec3(q/uBall*3.0,uTime*1.6))*sc*0.22;
+  float rn=length(q)/max(R,0.001);
+  col*=1.0+sin(rn*11.0-uTime*5.0)*0.1*uKick*(1.0-rn);
 
   // Dots fill in from the top, a few at a time, as the globe appears.
-  float R=radius(q);
   float order=(0.5-q.y/max(R,0.01)*0.5)*0.75+hash(cell)*0.25;
   float shown=smoothstep(order,order+0.06,uAppear*1.12);
   float fresh=shown*(1.0-smoothstep(0.0,0.18,uAppear*1.12-order));
@@ -131,9 +132,11 @@ void main(){
   float dotMask=1.0-smoothstep(-0.06,0.06,d);
   vec3 lit=col*dotMask*inside;
 
-  // a smooth glow behind the dots, pulsing with your voice
+  // a smooth glow behind the dots, breathing with your voice; it always
+  // fades out well before the edge of the canvas
   float rr=length(p);
-  float g=exp(-max(rr-R*0.6,0.0)*(5.0-uLevel*1.5))*(0.45+uLevel*0.6+uKick*0.4)*uAppear;
+  float g=exp(-max(rr-R*0.7,0.0)/max(R,0.001)*(2.8-uLevel*0.6))*(0.4+uLevel*0.45+uKick*0.25)*uAppear;
+  g*=1.0-smoothstep(0.7,0.98,rr);
   vec3 glow=mix(cClay,cAmber,0.45)*g*0.6;
 
   vec3 c=lit+glow;
@@ -148,7 +151,8 @@ const hex = (h: string) => {
 };
 
 /** level: 0..1 voice loudness, updated as often as you like. */
-export function Globe({ level, heard, size }: { level: number; heard: boolean; size: number }) {
+/** size: the canvas, in CSS pixels; ball: the ball's radius as a share of half of it (room left for the glow). */
+export function Globe({ level, heard, size, ball = 0.36 }: { level: number; heard: boolean; size: number; ball?: number }) {
   const host = useRef<HTMLDivElement>(null);
   const target = useRef(level);
   target.current = heard ? Math.max(level, 0.06) : level;
@@ -190,6 +194,7 @@ export function Globe({ level, heard, size }: { level: number; heard: boolean; s
           uAppear,
           uSize,
           uKick,
+          uBall: { value: ball },
           cCream: { value: hex("#fff1d6") },
           cAmber: { value: hex("#ffb84d") },
           cClay: { value: hex("#f07a52") },
@@ -206,6 +211,7 @@ export function Globe({ level, heard, size }: { level: number; heard: boolean; s
     let lvl = 0;
     let prev = 0;
     let kick = 0;
+    let kickTo = 0;
     const frame = (now: number) => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
@@ -213,14 +219,17 @@ export function Globe({ level, heard, size }: { level: number; heard: boolean; s
       const raw = Math.min(1, Math.max(0, target.current));
       const want = Math.min(1, Math.pow(raw, 0.6) * 1.25);
       // quick to rise, slow to settle
-      lvl += (want - lvl) * (want > lvl ? 0.45 : 0.07);
-      // each jump in loudness (a new syllable) gives a short burst
-      if (want - prev > 0.08) kick = Math.min(1, kick + (want - prev) * 2.2);
+      // eased both ways so nothing jumps
+      const k = 1 - Math.pow(want > lvl ? 0.0005 : 0.04, dt);
+      lvl += (want - lvl) * k;
+      // each jump in loudness (a new syllable) starts a soft swell that eases in and out
+      if (want - prev > 0.06) kickTo = Math.min(1, kickTo + (want - prev) * 1.8);
       prev = want;
-      kick *= Math.pow(0.02, dt);
+      kickTo *= Math.pow(0.08, dt);
+      kick += (kickTo - kick) * (1 - Math.pow(0.002, dt));
       uLevel.value = lvl;
       uKick.value = kick;
-      uTime.value += dt * (1 + lvl * 3.2 + kick * 2);
+      uTime.value += dt * (1 + lvl * 1.8 + kick * 0.8);
       // Build up over about a second, growing a little as it fills in.
       const t = Math.min(1, (now - born) / 1000);
       const ease = 1 - Math.pow(1 - t, 3);
@@ -238,7 +247,7 @@ export function Globe({ level, heard, size }: { level: number; heard: boolean; s
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [size]);
+  }, [size, ball]);
 
   return <div ref={host} className="globe-gl" style={{ width: size, height: size }} />;
 }

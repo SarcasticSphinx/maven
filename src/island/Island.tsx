@@ -63,7 +63,10 @@ const ACTIVITY_W = 460;
 const ACTIVITY_H = 66;
 // Listening: the notch stays its own size and a 3D globe floats under it,
 // straight on the screen, with no panel and no words.
-const GLOBE = 100;
+// The canvas is roomy so the glow fades out long before its edges; the ball
+// itself is GLOBE * BALL wide.
+const GLOBE = 170;
+const BALL = 0.34;
 // The globe grows out of the notch with a little overshoot (it builds its
 // surface piece by piece itself, see Globe).
 const POP: Transition = { type: "spring", stiffness: 300, damping: 18, mass: 0.7 };
@@ -154,12 +157,12 @@ export function Island() {
           <motion.div
             key="globe"
             className="globe"
-            style={{ top: notch.height - 6, marginLeft: -GLOBE / 2, transformOrigin: "50% 0%" }}
+            style={{ top: notch.height + 40 - GLOBE / 2, marginLeft: -GLOBE / 2, transformOrigin: "50% 33%" }}
             initial={{ scale: 0.05, opacity: 0 }}
             animate={{ scale: 1, opacity: 1, transition: POP }}
             exit={{ scale: 0.05, opacity: 0, transition: { duration: 0.24, ease: [0.5, 0, 0.75, 0] } }}
           >
-            <Globe level={listening.level} heard={!!listening.text} size={GLOBE} />
+            <Globe level={listening.level} heard={!!listening.text} size={GLOBE} ball={BALL} />
           </motion.div>
         )}
       </AnimatePresence>
