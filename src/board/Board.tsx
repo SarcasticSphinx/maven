@@ -137,7 +137,8 @@ export function Board() {
   // question gets its own answer on a board of its own, then the lesson carries on.
   const asideId = useRef<string | null>(null);
   const asidePending = useRef(false);
-  const asideDetail = useRef<{ id: string; title: string; made: boolean } | null>(null);
+  // An answer's board is titled with its topic (the plan names it), never with what was said.
+  const asideDetail = useRef<{ id: string; title: string; made: boolean; topic?: boolean } | null>(null);
   const asideInfo = useRef<{ q: string; about?: string; clarify?: string } | null>(null);
   const interrupted = useRef(false);
   const asideN = useRef(0);
@@ -346,6 +347,19 @@ export function Board() {
         setPhase("lesson");
         setStatus((s) => ({ ...s, model: p.model, note: p.note, source: p.source, title: p.title }));
       }),
+      on<{ id: string; title: string; aside?: boolean }>("lesson:title", (p) => {
+        if (!p.aside || !p.title) return;
+        if (asideId.current ? p.id !== asideId.current : !asidePending.current) return;
+        const d = asideDetail.current;
+        if (!d || !d.topic) return;
+        d.title = p.title;
+        // Its board is already up: retitle it.
+        const label = sheetOf.current.get(d.id);
+        if (label) {
+          sheetTitles.current.set(label, p.title);
+          void emitTo(label, "sheet:title", { to: label, title: p.title }).catch(() => {});
+        }
+      }),
       on<{ id: string; index: number; step: Step; aside?: boolean }>("lesson:step", (p) => {
         if (p.aside) {
           if (p.id !== asideId.current) return;
@@ -541,7 +555,9 @@ export function Board() {
     // its own board: open that board with the first drawing, and send everything new there.
     if (detail && !detail.made && items.some((it) => it && it.type !== "clear")) {
       detail.made = true;
-      items = [{ type: "frame", id: detail.id, text: detail.title, color: "violet" }, ...items];
+      // No topic named yet: the drawing's own caption, never the learner's words.
+      const named = detail.title || items.find((it) => it && it.type !== "frame" && typeof it.text === "string" && it.text.trim())?.text || "A closer look";
+      items = [{ type: "frame", id: detail.id, text: named, color: "violet" }, ...items];
     }
     const boardFor = (key?: string) => (key ? sheetOf.current.get(key) ?? itemSheet.current.get(key) ?? (key && here.some((h) => h.id === key) ? "board" : undefined) : undefined);
     for (const it of items) {
@@ -969,7 +985,7 @@ export function Board() {
     aside.reset();
     asideId.current = null;
     asidePending.current = true;
-    asideDetail.current = { id: o.detailId ?? `aside-${++asideN.current}`, title: o.title ?? short(q.replace(/\[[^\]]*\]\s*/g, ""), 44), made: false };
+    asideDetail.current = { id: o.detailId ?? `aside-${++asideN.current}`, title: o.title ?? "", made: false, topic: !o.title };
     asideInfo.current = { q };
     pushTranscript({ kind: "q", text: o.shown ?? q });
     const taught = player.spokenSoFar();
@@ -1010,7 +1026,7 @@ export function Board() {
         dict.start({
           wait: 10,
           set: (t) => setQuestion(t),
-          done: (t) => latest.current.askAside(`${info.q} [Maven asked first: "${ask}" They answered: "${t}". Teach exactly that now; don't ask again.]`, { title: asideDetail.current?.title, shown: t }),
+          done: (t) => latest.current.askAside(`${info.q} [Maven asked first: "${ask}" They answered: "${t}". Teach exactly that now; don't ask again.]`, { title: asideDetail.current?.topic ? undefined : asideDetail.current?.title, shown: t }),
           quiet: () => latest.current.resumeLesson(),
         });
         return;

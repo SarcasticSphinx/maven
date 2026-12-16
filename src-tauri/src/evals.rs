@@ -437,6 +437,14 @@ fn new_parts(it: &Value) -> usize {
 fn item_labels(it: &Value) -> Vec<String> {
     match it["type"].as_str().unwrap_or("") {
         "scene" => it["nodes"].as_array().into_iter().flatten().filter_map(|n| n["label"].as_str().or(n["obj"].as_str())).map(String::from).collect(),
+        "diagram" => ["parts", "forces", "flows"]
+            .iter()
+            .flat_map(|k| it[*k].as_array().into_iter().flatten())
+            .filter_map(|p| p["label"].as_str().or(p["text"].as_str()))
+            .filter(|t| !t.trim().is_empty())
+            .map(String::from)
+            .collect(),
+        "steps" => it["stages"].as_array().into_iter().flatten().filter_map(|s| s["title"].as_str().or(s.as_str())).map(String::from).collect(),
         "arrow" | "focus3d" | "circle" | "underline" | "highlight" => vec![],
         _ => it["text"].as_str().or(it["label"].as_str()).filter(|t| !t.trim().is_empty()).map(|t| vec![t.to_string()]).unwrap_or_default(),
     }
@@ -486,6 +494,8 @@ const HOW_MAVEN_SHOWS: &str = "HOW MAVEN DISPLAYS BOARD ITEMS TODAY (facts about
 - \"graph\": a real plot, about 340x214 px, with the item's \"text\" as a caption under it. Each curve in \"series\" with an \"expr\" is computed by Maven from that formula (exact values); \"points\" are drawn as given (a line, \"stems\" spikes or \"dots\"). Axis titles with units come from \"axes\", with tick numbers, gridlines and a zero line; the curves of one graph share its axes and each is named at its end; \"marks\" are labelled dashed reference lines. The older form (only \"points\", no \"axes\") shows tick numbers but no axis titles. The same id sent again adds its new curves to the first graph. A formula Maven cannot read leaves that curve out.
 - \"arrow\" between items in different windows: a straight line across the screen between the windows, drawn underneath them.
 - \"scene\": an isometric 3D picture of named library objects with labels; \"links\" are labeled connectors; \"focus3d\" highlights parts.
+- \"diagram\": an exact flat drawing in world coordinates (a side view or cut-away of a real thing): filled shapes with outlines, \"forces\" as thick coloured arrows with their names at the tip, \"flows\" as streams of moving dots with an arrowhead, part labels as callouts on leader lines outside the drawing. The same id sent again adds or changes parts.
+- \"steps\": numbered stage cards in a row joined by arrows (a dashed return arrow when \"cycle\" is true); \"active\" lifts one stage.
 - \"write\", \"box\", \"icon\": hand-drawn text, boxes and icons on the main board; \"code\": a code block.
 - \"screen\" marks underline or circle words on the learner's real screen.";
 

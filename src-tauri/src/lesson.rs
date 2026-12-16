@@ -309,6 +309,20 @@ fn fill(template: &str, pairs: &[(&str, &str)]) -> String {
     s
 }
 
+/// A board title from the plan's "title": one short line, no quotes or ending stop.
+fn topic_title(t: &str) -> String {
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = t.trim_matches(|c: char| c == '"' || c == '\'' || c == '“' || c == '”' || c == '.' || c.is_whitespace());
+    if t.chars().count() <= 60 {
+        return t.to_string();
+    }
+    let cut: String = t.chars().take(60).collect();
+    match cut.rfind(' ') {
+        Some(i) if i > 20 => format!("{}…", &cut[..i]),
+        _ => format!("{cut}…"),
+    }
+}
+
 /// The live prompt file, or, when MAVEN_PROMPT_DIR is set (evals and live
 /// tests only), a candidate prompt's copy of it, so a new prompt can be
 /// measured before the learner's live one changes.
@@ -559,6 +573,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     let id2 = id.clone();
     let mut raw = String::new();
     let mut about: Option<String> = None;
+    let mut titled = false;
     // The harness: the plan line says how much to draw (and the lesson is held
     // to it); a clarifying question before any teaching stops the lesson there.
     let mut gate = Gate::new(&mode);
@@ -571,6 +586,13 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
             if about.is_none() {
                 if let Some(a) = obj.get("about").and_then(Value::as_str) {
                     about = Some(a.trim().to_lowercase());
+                }
+            }
+            // The plan line names the topic: boards are headed with it, never with what was said.
+            if !titled && obj.get("plan").is_some() {
+                titled = true;
+                if let Some(t) = obj.get("title").and_then(Value::as_str).map(topic_title).filter(|t| !t.is_empty()) {
+                    let _ = app2.emit("lesson:title", json!({"id": id2, "aside": aside, "title": t}));
                 }
             }
             for act in gate.feed(obj, lesson_steps) {

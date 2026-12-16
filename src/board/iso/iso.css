@@ -51,13 +51,16 @@
   display: flex; align-items: center; justify-content: center; gap: 5px;
   padding: 0 9px; border: 1.8px solid var(--iso-ink); border-radius: 999px;
   background: var(--iso-paper); color: var(--iso-ink);
-  font-size: 12px; line-height: 1; white-space: nowrap;
+  font-size: 12px; line-height: 1.4; white-space: nowrap;
   box-shadow: 0 1.6px 0 var(--iso-ink);
   transition: opacity 0.35s ease;
 }
 @keyframes iso-in { from { opacity: 0; } }
 .iso-pill svg { flex: none; display: block; }
-.iso-pill span { overflow: hidden; text-overflow: ellipsis; }
+/* Clipped sideways only (the ellipsis), never through a g, y or p: the line box
+   is taller than the letters, and nothing cuts it vertically. */
+.iso-pill span { overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; line-height: 1.4; }
+@supports not (overflow-x: clip) { .iso-pill span { overflow: hidden; } }
 .iso-pill.iso-tag { background: #fbe4a6; font-weight: 600; }
 /* Object names read as name tags (chunky outline, semibold); what travels on a
    link reads as a flat chip edged in the link's flow colour, led by a dot like
@@ -83,7 +86,7 @@
 .iso-caption {
   position: absolute; left: 16px; top: 12px; right: 90px;
   font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--iso-muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.45; padding-bottom: 1px;
 }
 .iso-metrics { position: absolute; left: 14px; right: 14px; display: flex; gap: 6px; flex-wrap: nowrap; overflow: hidden; }
 .iso-chip {
@@ -107,7 +110,7 @@
 }
 .iso-info .iso-t { display: flex; align-items: center; gap: 5px; font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; color: #5c564e; margin-bottom: 5px; }
 .iso-info .iso-r { display: flex; justify-content: space-between; gap: 8px; padding: 2px 5px; border-radius: 3px; }
-.iso-info .iso-r span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iso-info .iso-r span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.45; }
 .iso-info .iso-r span:last-child { white-space: nowrap; font-weight: 600; }
 .iso-info .iso-r.iso-good { background: #dcefd2; }
 .iso-info .iso-r.iso-bad { background: #f8d6d0; color: #9b2a1f; }

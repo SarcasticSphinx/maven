@@ -9,10 +9,12 @@ import katex from "katex";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BoardItem } from "../../lib/api";
 import { FILLS, INK, STROKES } from "../shapes";
+import { findIcon } from "../icons";
+import { layoutDiagram, mergeDiagram, type DiaSpec, type TextMeasure } from "./diagram";
 import { layoutGeometry, type GeoSpec } from "./geometry";
 import { atFrame, layoutStructure, type StructSpec } from "./structure";
 
-export const WIDGET_TYPES = new Set(["structure", "derive", "geometry", "transform", "plot3d"]);
+export const WIDGET_TYPES = new Set(["structure", "derive", "geometry", "transform", "plot3d", "diagram", "steps"]);
 
 type AskFn = (it: BoardItem, at?: { x: number; y: number }) => void;
 type Props = { item: BoardItem; refFn: (el: HTMLElement | null) => void; onAsk?: AskFn };
@@ -32,6 +34,10 @@ export function WidgetNode(p: Props) {
       return <TransformView {...p} />;
     case "plot3d":
       return <Plot3DView {...p} />;
+    case "diagram":
+      return <DiagramView {...p} />;
+    case "steps":
+      return <StepsView {...p} />;
   }
   return null;
 }
@@ -55,6 +61,8 @@ export function mergeWidget(was: BoardItem, item: BoardItem): BoardItem {
     out.shapes = [...old, ...(Array.isArray(b.shapes) ? (b.shapes as unknown[]) : []).filter((s) => !seen.has(JSON.stringify(s)))];
     out.params = { ...(a.params as object), ...(b.params as object) };
   }
+  if (item.type === "diagram") return { ...mergeDiagram(a, b), text: b.text ?? a.text, x: a.x, y: a.y } as unknown as BoardItem;
+  if (item.type === "steps" && !Array.isArray(b.stages) && !Array.isArray(b.steps)) out.stages = a.stages ?? a.steps;
   if (item.type === "plot3d" || item.type === "transform") out.params = { ...(a.params as object), ...(b.params as object) };
   return out as BoardItem;
 }
@@ -66,6 +74,11 @@ export function describeWidget(it: BoardItem): string {
   if (it.type === "geometry") return `geometry ${cap}points ${Object.keys((a.points as object) ?? {}).join(", ")}`;
   if (it.type === "transform") return `transform ${cap}matrix ${JSON.stringify(a.matrix)}`;
   if (it.type === "plot3d") return `3D plot ${cap}${a.surface ? `z = ${a.surface}` : ""}`;
+  if (it.type === "diagram") {
+    const names = (k: string) => ((a[k] as { id?: string; label?: string }[]) ?? []).map((p) => (p.id ? `${p.id}${p.label ? ` "${p.label}"` : ""}` : p.label)).filter(Boolean);
+    return `diagram ${cap}parts ${names("parts").join(", ")}; forces ${names("forces").join(", ") || "none"}; flows ${names("flows").join(", ") || "none"}`;
+  }
+  if (it.type === "steps") return `steps ${cap}${stagesOf(it).map((s, i) => `${i + 1}. ${s.title}`).join(" → ")}`;
   return `${it.type} ${cap}`;
 }
 
@@ -315,6 +328,251 @@ function GeometryView({ item, refFn, onAsk }: Props) {
         )}
       </svg>
       <Sliders specs={sliders} values={params} onChange={setParam} />
+      {item.text && <div className="graph-label">{item.text}</div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- diagrams (side views, cut-aways, forces, flows)
+
+let measureCtx: CanvasRenderingContext2D | null | undefined;
+const dgMeasure: TextMeasure = (t) => {
+  if (measureCtx === undefined) {
+    try {
+      measureCtx = document.createElement("canvas").getContext("2d");
+    } catch {
+      measureCtx = null;
+    }
+  }
+  if (!measureCtx) return t.length * 7.4;
+  measureCtx.font = `600 12.5px "Fredoka Variable", "Fredoka", -apple-system, system-ui, sans-serif`;
+  // a little slack: a label is never narrower than its words
+  return measureCtx.measureText(t).width * 1.04 + 2;
+};
+const SPIN = new Set(["spin", "rotate", "turn"]);
+
+function DiagramView({ item, refFn, onAsk }: Props) {
+  const [fontsIn, setFontsIn] = useState(0);
+  useEffect(() => {
+    let live = true;
+    void document.fonts?.ready.then(() => live && setFontsIn((n) => n + 1));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const D = useMemo(() => layoutDiagram(item as unknown as DiaSpec, dgMeasure), [item, fontsIn]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ask = useAsk(item, onAsk);
+  const mid = useRef(`d${Math.random().toString(36).slice(2, 8)}`).current;
+  // What is already drawn stays still; only what's new draws itself in, in order.
+  const born = useRef(new Map<string, number>());
+  const keys = [...D.shapes.map((s) => s.key), ...D.streams.map((s) => s.key), ...D.arrows.map((a) => a.key)];
+  let fresh = 0;
+  for (const k of keys) if (!born.current.has(k)) born.current.set(k, fresh++ * 110);
+  const delay = (k: string) => `${born.current.get(k) ?? 0}ms`;
+  const partAsk = (label: string | undefined, id: string | undefined) => (e: React.MouseEvent) => {
+    if (!label || !onAsk) return;
+    e.stopPropagation();
+    onAsk({ ...item, text: label }, { x: e.clientX, y: e.clientY, ...(id ? { part: id } : {}) } as { x: number; y: number });
+  };
+  const partOf = (key: string) => {
+    const id = key.startsWith("p:") ? key.slice(2) : undefined;
+    const p = ((item as unknown as DiaSpec).parts ?? []).find((x) => x && x.id === id);
+    return { id, label: p?.label ?? p?.text };
+  };
+  return (
+    <div ref={refFn} data-id={item.id} className="node widget w-diagram" {...ask}>
+      <svg width={D.W} height={D.H} viewBox={`0 0 ${D.W} ${D.H}`} className="w-svg">
+        <defs>
+          <pattern id={`${mid}-h`} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="7" stroke={INK} strokeOpacity="0.32" strokeWidth="1.3" />
+          </pattern>
+          <marker id={`${mid}-a`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" fill="context-stroke" />
+          </marker>
+        </defs>
+        {D.streams.map((s) => {
+          const c = col(s.color, STROKES.blue);
+          const dur = `${(1.6 / s.speed).toFixed(2)}s`;
+          return (
+            <g key={s.key} className={`dg-flow ${s.dim ? "dg-dim" : ""}`} style={{ animationDelay: delay(s.key) }}>
+              <path d={s.d} fill="none" stroke={FILLS[s.color] ?? FILLS.blue} strokeOpacity={0.75} strokeWidth={s.width} strokeLinecap="round" strokeLinejoin="round" />
+              <path d={s.d} fill="none" stroke={c} strokeWidth={Math.max(3, s.width * 0.42)} strokeLinecap="round" strokeDasharray="0 15" className="dg-dots" style={{ animationDuration: dur }} />
+              <path
+                d={`M0 0L-9 -5.5L-9 5.5Z`}
+                transform={`translate(${s.end[0].toFixed(1)} ${s.end[1].toFixed(1)}) rotate(${((s.end[2] * 180) / Math.PI).toFixed(1)})`}
+                fill={c}
+                stroke={INK}
+                strokeWidth={1.2}
+                strokeLinejoin="round"
+              />
+            </g>
+          );
+        })}
+        {D.shapes.map((s) => {
+          const c = col(s.color);
+          const fill = s.fill ? FILLS[s.fill] ?? (/^#[0-9a-f]{3,8}$/i.test(s.fill) ? s.fill : FILLS.gray) : "none";
+          const { id, label } = partOf(s.key);
+          const anim = s.anim && SPIN.has(s.anim) ? "dg-spin" : s.anim === "pulse" || s.state === "hot" ? "dg-pulse" : s.anim === "bob" ? "dg-bob" : s.anim === "shake" ? "dg-shake" : "";
+          return (
+            <g
+              key={s.key}
+              className={`dg-part ${s.state ? `dg-${s.state}` : ""} ${s.dim ? "dg-dim" : ""}`}
+              style={{ animationDelay: delay(s.key), transformOrigin: `${s.cx}px ${s.cy}px` }}
+              onClick={partAsk(label, id)}
+            >
+              <g className={anim} style={{ transformOrigin: `${s.cx}px ${s.cy}px` }}>
+                {s.fill && <path d={s.d} fill={fill} stroke="none" className="dg-fill" style={{ animationDelay: delay(s.key) }} />}
+                {s.hatch && s.fill && <path d={s.d} fill={`url(#${mid}-h)`} stroke="none" className="dg-fill" style={{ animationDelay: delay(s.key) }} />}
+                <path
+                  d={s.d}
+                  pathLength={1}
+                  className="dg-draw"
+                  style={{ animationDelay: delay(s.key) }}
+                  fill="none"
+                  stroke={s.closed ? (s.state === "bad" ? STROKES.red : s.state === "ok" ? STROKES.green : INK) : c}
+                  strokeWidth={s.state === "active" ? s.width + 1.4 : s.width}
+                  strokeDasharray={s.dashed ? "0.025 0.02" : undefined}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  markerEnd={s.arrow ? `url(#${mid}-a)` : undefined}
+                />
+              </g>
+            </g>
+          );
+        })}
+        {D.arrows.map((a) => {
+          const c = col(a.color, STROKES.red);
+          const len = Math.hypot(a.x1 - a.x0, a.y1 - a.y0) || 1;
+          const ux = (a.x1 - a.x0) / len;
+          const uy = (a.y1 - a.y0) / len;
+          const hx = a.x1 - ux * 13;
+          const hy = a.y1 - uy * 13;
+          return (
+            <g key={a.key} className={`dg-force ${a.dim ? "dg-dim" : ""}`} style={{ animationDelay: delay(a.key), transformOrigin: `${a.x0}px ${a.y0}px` }}>
+              <circle cx={a.x0} cy={a.y0} r={4.2} fill={c} stroke={INK} strokeWidth={1.4} />
+              <line x1={a.x0} y1={a.y0} x2={hx} y2={hy} stroke={INK} strokeWidth={7.5} strokeLinecap="round" />
+              <line x1={a.x0} y1={a.y0} x2={hx} y2={hy} stroke={c} strokeWidth={4.5} strokeLinecap="round" />
+              <path
+                d={`M${a.x1} ${a.y1}L${hx - uy * 9} ${hy + ux * 9}L${hx + uy * 9} ${hy - ux * 9}Z`}
+                fill={c}
+                stroke={INK}
+                strokeWidth={1.6}
+                strokeLinejoin="round"
+              />
+            </g>
+          );
+        })}
+        {D.labels.map((l) => {
+          const c = l.kind === "part" || l.kind === "text" ? INK : col(l.color);
+          const { id, label } = l.kind === "part" ? partOf(l.key.slice(2)) : { id: undefined, label: undefined };
+          return (
+            <g key={l.key} className={`dg-label dg-l-${l.kind} ${l.dim ? "dg-dim" : ""}`} onClick={partAsk(label, id)}>
+              {l.leader && (
+                <>
+                  <line x1={l.leader[0]} y1={l.leader[1]} x2={l.leader[2]} y2={l.leader[3]} className="dg-leader" />
+                  <circle cx={l.leader[0]} cy={l.leader[1]} r={2.6} fill={INK} />
+                </>
+              )}
+              <rect x={l.box.x} y={l.box.y} width={l.box.w} height={l.box.h} rx={l.kind === "part" ? 11 : 6} className="dg-pill" stroke={l.kind === "part" ? INK : c} />
+              <text x={l.box.x + l.box.w / 2} y={l.box.y + l.box.h / 2} textAnchor="middle" dominantBaseline="central" fill={c}>
+                {l.text}
+              </text>
+            </g>
+          );
+        })}
+        {D.errors.length > 0 && !D.shapes.length && !D.labels.length && (
+          <text x={D.W / 2} y={D.H / 2} textAnchor="middle" className="g-error">
+            couldn't draw: {D.errors[0]}
+          </text>
+        )}
+      </svg>
+      {item.text && <div className="graph-label">{item.text}</div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- steps (a process or cycle in stages)
+
+type Stage = { title: string; text?: string; icon?: string; color?: string; state?: string };
+export function stagesOf(it: BoardItem): Stage[] {
+  const a = any(it);
+  const raw = Array.isArray(a.stages) ? a.stages : Array.isArray(a.steps) ? a.steps : [];
+  return (raw as unknown[])
+    .map((s): Stage | null => {
+      if (typeof s === "string") return { title: s };
+      if (!s || typeof s !== "object") return null;
+      const o = s as Record<string, unknown>;
+      const title = String(o.title ?? o.name ?? o.label ?? o.text ?? "").trim();
+      if (!title) return null;
+      const text = o.title || o.name || o.label ? (typeof o.text === "string" ? o.text : typeof o.note === "string" ? o.note : undefined) : undefined;
+      return { title, text, icon: typeof o.icon === "string" ? o.icon : undefined, color: typeof o.color === "string" ? o.color : undefined, state: typeof o.state === "string" ? o.state : undefined };
+    })
+    .filter((s): s is Stage => !!s)
+    .slice(0, 6);
+}
+
+function StepsView({ item, refFn, onAsk }: Props) {
+  const stages = stagesOf(item);
+  const a = any(item);
+  const cycle = !!a.cycle;
+  const active = Number(a.active);
+  const ask = useAsk(item, onAsk);
+  const n = stages.length;
+  const W = n <= 4 ? 148 : 124;
+  const GAP = 34;
+  const total = n * W + Math.max(0, n - 1) * GAP;
+  return (
+    <div ref={refFn} data-id={item.id} className="node widget w-steps" {...ask}>
+      <div className="st-row" style={{ width: total }}>
+        {stages.map((s, i) => {
+          const Ico = findIcon(s.icon);
+          const on = s.state === "active" || active === i + 1;
+          const done = s.state === "done";
+          return (
+            <div key={`${i}-${s.title}`} className="st-wrap" style={{ animationDelay: `${i * 160}ms` }}>
+              <div
+                className={`st-card ${on ? "st-on" : ""} ${done ? "st-done" : ""}`}
+                style={{ width: W, background: FILLS[s.color ?? ""] ?? undefined }}
+                onClick={(e) => {
+                  if (!onAsk) return;
+                  e.stopPropagation();
+                  onAsk({ ...item, text: s.title }, { x: e.clientX, y: e.clientY });
+                }}
+              >
+                <div className="st-top">
+                  <span className="st-n">{i + 1}</span>
+                  {Ico && <Ico size={18} color={INK} strokeWidth={1.9} />}
+                </div>
+                <div className="st-title">{s.title}</div>
+                {s.text && <div className="st-text">{s.text}</div>}
+              </div>
+              {i < n - 1 && (
+                <svg className="st-arrow" width={GAP} height={16} viewBox={`0 0 ${GAP} 16`}>
+                  <path d={`M4 8H${GAP - 6}M${GAP - 11} 3L${GAP - 5} 8L${GAP - 11} 13`} fill="none" stroke={INK} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {cycle && n > 1 && (
+        <svg className="st-cycle" width={total} height={36} viewBox={`0 0 ${total} 36`}>
+          <path
+            d={`M${total - W / 2} 2V18Q${total - W / 2} 26 ${total - W / 2 - 8} 26H${W / 2 + 8}Q${W / 2} 26 ${W / 2} 18V8`}
+            fill="none"
+            stroke={INK}
+            strokeWidth={2}
+            strokeDasharray="5 5"
+            strokeLinecap="round"
+          />
+          <path d={`M${W / 2 - 5} 9L${W / 2} 2L${W / 2 + 5} 9`} fill="none" stroke={INK} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+          {typeof a.loop === "string" && (
+            <text x={total / 2} y={26} textAnchor="middle" dominantBaseline="central" className="st-loop">
+              {a.loop}
+            </text>
+          )}
+        </svg>
+      )}
       {item.text && <div className="graph-label">{item.text}</div>}
     </div>
   );

@@ -9,6 +9,7 @@
 // * fuzz: random structures never throw or produce NaN.
 
 import { compileVars, FormulaError } from "../board/plot";
+import { airfoilPts, layoutDiagram, mergeDiagram, type DiaLayout, type DiaSpec } from "../board/widgets/diagram";
 import { layoutGeometry } from "../board/widgets/geometry";
 import { atFrame, kindOf, layoutStructure, shiftPath, type StructLayout, type StructSpec } from "../board/widgets/structure";
 
@@ -214,6 +215,92 @@ check("shiftPath", shiftPath("M0 0L10 5H20V30Q1 2 3 4", 1, 2) === "M1 2L11 7H21V
     }
   }
   check(`fuzz: ${n} random structures`, bad === 0, bad);
+}
+
+
+// ---------------------------------------------------------------- diagrams
+{
+  const boxOverlap = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const saneD = (name: string, D: DiaLayout) => {
+    const nums = [D.W, D.H, ...D.shapes.flatMap((s) => [s.cx, s.cy, ...(s.d.match(/-?\d+(\.\d+)?|NaN|Infinity/g) ?? []).map(Number)]), ...D.arrows.flatMap((a) => [a.x0, a.y0, a.x1, a.y1]), ...D.labels.flatMap((l) => [l.box.x, l.box.y, l.box.w, l.box.h])];
+    check(`${name}: finite`, nums.every(Number.isFinite));
+    // every label fully inside the drawing's own box: nothing is ever cut off at its edge
+    check(`${name}: labels inside`, D.labels.every((l) => l.box.x >= 0 && l.box.y >= 0 && l.box.x + l.box.w <= D.W + 0.5 && l.box.y + l.box.h <= D.H + 0.5), D.labels.map((l) => l.box));
+    check(`${name}: arrows inside`, D.arrows.every((a) => [a.x0, a.x1].every((x) => x >= 0 && x <= D.W) && [a.y0, a.y1].every((y) => y >= 0 && y <= D.H)));
+    let ov = 0;
+    for (let i = 0; i < D.labels.length; i++) for (let j = i + 1; j < D.labels.length; j++) if (boxOverlap(D.labels[i].box, D.labels[j].box) > 1) ov++;
+    check(`${name}: labels never overlap`, ov === 0, ov);
+  };
+  const engine: DiaSpec = {
+    text: "Inside a turbofan",
+    view: [0, -2, 12, 2],
+    parts: [
+      { id: "case", shape: "poly", smooth: true, pts: [[0.4, 1.6], [3, 1.5], [9, 1.1], [11.4, 0.8], [11.4, -0.8], [9, -1.1], [3, -1.5], [0.4, -1.6]], fill: false, label: "casing" },
+      { id: "fan", shape: "rect", at: [1.2, 0], size: [0.35, 3], color: "blue", label: "fan" },
+      { id: "comp", shape: "poly", pts: [[2.5, 1], [5, 0.6], [5, -0.6], [2.5, -1]], color: "cyan", hatch: true, label: "compressor" },
+      { id: "burn", shape: "ellipse", at: [6.2, 0], size: [1.8, 1], color: "orange", state: "hot", label: "combustor" },
+      { id: "turb", shape: "rect", at: [8, 0], size: [0.8, 1.4], color: "violet", label: "turbine" },
+      { id: "shaft", shape: "line", pts: [[1.2, 0], [8.6, 0]], width: 4, label: "shaft" },
+    ],
+    flows: [
+      { id: "cold", pts: [[-1.5, 1], [0.5, 1], [3, 0.7], [5, 0.45]], label: "air in", color: "blue" },
+      { id: "hot", pts: [[7.2, 0.3], [9.5, 0.3], [13, 0.3]], label: "hot jet out", color: "red", speed: 2.5 },
+    ],
+    forces: [{ id: "thrust", at: "case", dir: "left", len: 3, label: "thrust", color: "green" }],
+  };
+  const E = layoutDiagram(engine);
+  saneD("engine", E);
+  check("engine: every part drawn", E.shapes.length === 6, E.errors);
+  check("engine: every name placed", E.labels.length === 6 + 2 + 1, E.labels.map((l) => l.text));
+  check("engine: wider than tall (true proportions)", E.W > E.H * 1.6, [E.W, E.H]);
+  check("engine: no errors", E.errors.length === 0, E.errors);
+  // the thrust arrow points left on screen
+  const th = E.arrows[0];
+  check("force points left", th.x1 < th.x0 && Math.abs(th.y1 - th.y0) < 1, th);
+  // part labels sit off the filled shapes they don't belong to
+  const fan = E.labels.find((l) => l.text === "compressor")!;
+  check("callouts carry leader lines", !!fan.leader);
+
+  // a wing: lift up, weight down, equal and opposite
+  const W = layoutDiagram({
+    view: [-6, -3, 8, 3],
+    parts: [{ id: "wing", shape: "airfoil", at: [0, 0], chord: 4, camber: 0.05, angle: 4, label: "wing" }],
+    forces: [
+      { id: "lift", at: "wing", dir: "up", len: 2.4, label: "lift" },
+      { id: "weight", at: "wing", dir: "down", len: 2.4, label: "weight" },
+      { id: "thrust", at: [-2.3, 0.1], dir: "left", len: 1.8, label: "thrust" },
+      { id: "drag", at: [2.3, -0.2], dir: 0, len: 1.8, label: "drag" },
+    ],
+    flows: [{ id: "top", pts: [[-6, 0.9], [-2.6, 0.75], [1, 0.5], [6, -0.7]], label: "fast air, low pressure" }],
+  });
+  saneD("wing", W);
+  const [lift, weight] = W.arrows;
+  check("lift up, weight down", lift.y1 < lift.y0 && weight.y1 > weight.y0, [lift, weight]);
+  check("lift and weight the same length", Math.abs(Math.abs(lift.y1 - lift.y0) - Math.abs(weight.y1 - weight.y0)) < 0.5);
+  // the airfoil: thin, the nose (left) rises with angle of attack
+  const af = airfoilPts([0, 0], 4, 0.12, 0.04, 6, false);
+  const xs = af.map((p) => p[0]);
+  check("airfoil spans its chord", Math.abs(Math.max(...xs) - Math.min(...xs) - 4) < 0.1, [Math.min(...xs), Math.max(...xs)]);
+  const nose = af.reduce((a, b) => (b[0] < a[0] ? b : a));
+  const tail = af.reduce((a, b) => (b[0] > a[0] ? b : a));
+  check("airfoil nose up", nose[1] > tail[1], [nose, tail]);
+
+  // growing it: the same id changes a part, new ones join, remove takes away
+  const m = mergeDiagram(engine as Record<string, unknown>, { parts: [{ id: "burn", state: "ok" }, { id: "nozzle", shape: "poly", pts: [[9, 0.8], [11, 0.5], [11, -0.5], [9, -0.8]] }], remove: ["shaft"] });
+  const ps = m.parts as { id: string; state?: string }[];
+  check("merge: part changed in place", ps.find((p) => p.id === "burn")?.state === "ok" && ps.length === 6, ps.map((p) => p.id));
+  check("merge: removed part gone", !ps.some((p) => p.id === "shaft"));
+
+  // junk never throws or makes NaN
+  const junkD = [{}, { parts: "x" }, { parts: [{ shape: "rect" }, { shape: "poly", pts: [[1, 1]] }, null, 3] }, { forces: [{ at: "nope", dir: "sideways" }] }, { flows: [{ pts: [[0, 0]] }] }, { parts: [{ shape: "circle", at: [0, 0], r: 0 }], view: [1, 1, 1, 1] }, { parts: [{ shape: "text", at: [0, 0], text: "hello" }] }];
+  for (const j of junkD) {
+    try {
+      const D = layoutDiagram(j as DiaSpec);
+      saneD(`junk ${JSON.stringify(j).slice(0, 40)}`, D);
+    } catch (e) {
+      check(`junk ${JSON.stringify(j).slice(0, 40)} threw`, false, String(e));
+    }
+  }
 }
 
 console.log(`${passed} passed, ${failed} failed`);

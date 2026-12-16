@@ -115,11 +115,19 @@
       "must": ["The loop: setpoint, comparison (error), controller, heater, room, sensor, back to comparison", "The error's sign decides heating; a deadband stops rapid switching", "A disturbance such as an open window is corrected by the loop", "A temperature-vs-time plot around the setpoint or a labeled block diagram"]
     },
     {
+      "id": "me-jet-engine", "group": "engineering", "field": "aerospace", "pattern": "mechanism",
+      "mode": "ask", "app": "Safari", "title": "Start Page",
+      "page": "",
+      "selection": "", "said": "I want to know how an aeroplane works, like how a jet plane flies",
+      "parts": 2, "ask_ok": false, "visual": "diagram",
+      "must": ["Lift: the wing's shape and angle turn the oncoming air downward and leave lower pressure above, so the air pushes the wing up; lift balances weight", "Thrust: the jet engine sucks air in, compresses it, burns fuel in it and blows a fast jet out the back, and the reaction pushes the plane forward against drag", "The four forces (lift, weight, thrust, drag) with their directions", "A side-view or cut-away picture of the wing in the airflow and/or the engine, not a set of unrelated objects"]
+    },
+    {
       "id": "me-four-stroke", "group": "engineering", "field": "mechanical", "pattern": "process",
       "mode": "quick", "app": "Google Chrome", "title": "Internal combustion engines",
       "page": "Most car engines use the four-stroke cycle: intake, compression, power and exhaust. Each cylinder completes the cycle in two crankshaft revolutions.",
       "selection": "the four-stroke cycle", "said": "",
-      "parts": 1, "ask_ok": false, "visual": "scene",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
       "must": ["The four strokes in order, with valve states and piston direction", "The spark ignites the compressed mixture and the expanding gas pushes the piston; only the power stroke does work", "Two crank revolutions per cycle; the crank turns linear motion into rotation", "A sequential cutaway labeled per stroke"]
     },
     {
@@ -199,7 +207,7 @@
       "mode": "ask", "app": "Google Chrome", "title": "Vapour-compression refrigeration",
       "page": "A refrigerator uses a refrigerant circulating through an evaporator, a compressor, a condenser and an expansion valve.",
       "selection": "", "said": "how does a fridge move heat from inside to outside",
-      "parts": 1, "ask_ok": false, "visual": "scene",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
       "must": ["The cycle in order: evaporator absorbs heat as the refrigerant boils, compressor raises pressure and temperature, condenser rejects heat, expansion valve drops the pressure", "Low pressure lets it boil cold inside; high pressure lets it condense hot outside", "The compressor's work is what lets heat flow from cold to hot", "A labeled loop drawing with the hot and cold sides and the refrigerant's phase"]
     },
     {
@@ -255,7 +263,7 @@
       "mode": "ask", "app": "Google Chrome", "title": "Fractional distillation",
       "page": "Distillation separates components by differences in volatility. In a column, vapour rises through trays and contacts liquid flowing down.",
       "selection": "", "said": "how does a distillation column separate the liquids",
-      "parts": 1, "ask_ok": false, "visual": "scene",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
       "must": ["Reboiler boils the mixture, vapour rises, the condenser at the top returns reflux", "Each tray is an equilibrium stage: the vapour gets richer in the more volatile component going up", "Temperature falls up the column; light product at the top, heavy at the bottom", "A labeled column drawing with trays, flows and compositions"]
     },
     {
@@ -431,7 +439,7 @@
       "mode": "ask", "app": "Google Chrome", "title": "Galvanic cells",
       "page": "In a Daniell cell, zinc is oxidized at the anode and copper ions are reduced at the cathode; a salt bridge completes the circuit.",
       "selection": "", "said": "how does a battery make electricity",
-      "parts": 1, "ask_ok": false, "visual": "scene",
+      "parts": 1, "ask_ok": false, "visual": "diagram",
       "must": ["Oxidation at the anode (Zn to Zn2+ + 2e-) and reduction at the cathode (Cu2+ + 2e- to Cu)", "Electrons flow through the external wire; ions move through the salt bridge", "The cell voltage comes from the electrode potentials (about 1.10 V)", "A labeled cell drawing with electron and ion directions"]
     },
     {

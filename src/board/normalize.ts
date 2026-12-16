@@ -61,6 +61,22 @@ const ALIASES: Record<string, string> = {
   strikethrough: "cross_out",
   tick: "check",
   focus: "focus3d",
+  cutaway: "diagram",
+  cut_away: "diagram",
+  cross_section: "diagram",
+  crosssection: "diagram",
+  side_view: "diagram",
+  sideview: "diagram",
+  illustration: "diagram",
+  figure: "diagram",
+  free_body: "diagram",
+  freebody: "diagram",
+  fbd: "diagram",
+  forces: "diagram",
+  process: "steps",
+  pipeline: "steps",
+  cycle: "steps",
+  stages: "steps",
 };
 
 /** Shapes a box may take when the type itself named the shape. */
@@ -98,7 +114,7 @@ export function normalizeItem(raw: unknown, known: Set<string>): BoardItem | nul
 
   // The words, wherever the model put them.
   if (!str(it.text)) {
-    const words = str(it.label) ?? str(it.content) ?? str(it.title) ?? str(it.value) ?? (Array.isArray(it.items) ? (it.items as unknown[]).map(str).filter(Boolean).map((s) => `• ${s}`).join("\n") : undefined);
+    const words = str(it.label) ?? str(it.content) ?? str(it.title) ?? str(it.value) ?? (Array.isArray(it.items) && type !== "steps" ? (it.items as unknown[]).map(str).filter(Boolean).map((s) => `• ${s}`).join("\n") : undefined);
     if (words && type !== "arrow") it.text = words;
   }
   if (type === "formula" && !str(it.latex)) {
@@ -114,6 +130,7 @@ export function normalizeItem(raw: unknown, known: Set<string>): BoardItem | nul
     if (!it.text && str(it.label)) it.text = str(it.label);
     if (!it.from || !it.to) return null;
   }
+  if (type === "steps" && !Array.isArray(it.stages) && !Array.isArray(it.steps) && Array.isArray(it.items)) it.stages = it.items;
   if (type === "write" && !str(it.text)) return null;
   if (type === "table" && !Array.isArray(it.rows)) return null;
   if (it.id != null && typeof it.id !== "string") it.id = String(it.id);
