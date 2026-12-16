@@ -337,43 +337,55 @@ fn prompt_text(live: &str, name: &str) -> String {
 }
 
 /// The app's own example lessons (always the current ones, so a newer Maven's
-/// examples reach older installs), then the lessons you kept yourself from
-/// ~/Maven/examples.md. Sections of that file that are one of the app's own
-/// examples (an older copy of the defaults) are skipped.
-fn examples_text() -> String {
+/// examples reach older installs), and separately the lessons you kept yourself
+/// from ~/Maven/examples.md. Sections of that file that are one of the app's
+/// own examples (an older copy of the defaults) are skipped.
+fn examples_texts() -> (String, String) {
     if std::env::var("MAVEN_PROMPT_DIR").ok().is_some_and(|d| !d.trim().is_empty()) {
-        return prompt_text("examples.md", "examples.md");
+        return (prompt_text("examples.md", "examples.md"), String::new());
     }
-    merge_examples(include_str!("../defaults/examples.md"), &store::read("examples.md"))
+    let built_in = include_str!("../defaults/examples.md");
+    (format!("{}\n", built_in.trim_end()), kept_examples(built_in, &store::read("examples.md")))
 }
 
-fn merge_examples(built_in: &str, yours: &str) -> String {
+/// Your own sections of examples.md: those whose heading is not one of the app's.
+fn kept_examples(built_in: &str, yours: &str) -> String {
     let heading = |sec: &str| sec.lines().next().unwrap_or("").trim().to_string();
     let ours: std::collections::HashSet<String> = built_in.split("\n## Example").skip(1).map(heading).collect();
-    let mut out = built_in.trim_end().to_string();
+    let mut out = String::new();
     for sec in yours.split("\n## Example").skip(1) {
         if !ours.contains(&heading(sec)) {
             out.push_str("\n\n## Example");
             out.push_str(sec.trim_end());
         }
     }
-    out.push('\n');
-    out
+    out.trim_start().to_string()
 }
 
+/// The system prompt, ordered for prompt caching: what is the same for every
+/// learner and every lesson first (core prompt, the app's examples), then what
+/// is yours and changes now and then (your objects, kept lessons, me.md). Each
+/// group ends in a cache breakpoint, so editing me.md re-sends only the small
+/// last group, never the long teaching prompt. Anything that changes per
+/// lesson belongs in Block A/B, never here.
 pub fn system_parts() -> Vec<llm::Part> {
     let me = store::read("me.md");
     let me = if me.trim().is_empty() { store::sample_profile().to_string() } else { me };
-    // Your own scene objects are named after the core prompt (the list only changes when you add one, so caching holds).
-    let mut core = prompt_text("prompts/core.txt", "core.txt");
+    let core = prompt_text("prompts/core.txt", "core.txt");
+    let (built_in, kept) = examples_texts();
+    let mut yours = String::new();
     let own: Vec<String> = store::objects().keys().map(|k| k.to_lowercase()).collect();
     if !own.is_empty() {
-        core.push_str(&format!("\nYOUR OWN SCENE OBJECTS (use these names in \"obj\" too): {}\n", own.join(", ")));
+        yours.push_str(&format!("YOUR OWN SCENE OBJECTS (use these names in \"obj\" too): {}\n\n", own.join(", ")));
     }
+    if !kept.trim().is_empty() {
+        yours.push_str(&format!("MORE LESSONS THIS LEARNER KEPT (match tone and length)\n{kept}\n\n"));
+    }
+    yours.push_str(&format!("LEARNER PROFILE (me.md)\n{me}"));
     vec![
         part(core, false),
-        part(format!("LEARNER PROFILE (me.md)\n{me}"), false),
-        part(format!("EXAMPLES OF LESSONS THIS LEARNER LOVED (match tone and length)\n{}", examples_text()), true),
+        part(format!("EXAMPLES OF LESSONS THIS LEARNER LOVED (match tone and length)\n{built_in}"), true),
+        part(yours, true),
     ]
 }
 
@@ -887,15 +899,15 @@ mod tests {
 
 #[cfg(test)]
 mod examples_tests {
-    use super::merge_examples;
+    use super::kept_examples;
 
     #[test]
-    fn built_in_examples_always_come_first_and_kept_ones_follow() {
+    fn only_your_own_examples_are_kept_apart_from_the_built_in_ones() {
         let built = "# Lessons\n\n## Example: \"a\"\nA1\n\n## Example: \"b\"\nB1\n";
         let yours = "# Lessons\n\n## Example: \"a\"\nold A\n\n## Example: \"mine\" (kept)\nM1\n";
-        let m = merge_examples(built, yours);
-        assert!(m.contains("A1") && m.contains("B1") && m.contains("M1"));
-        assert!(!m.contains("old A"));
-        assert!(m.find("B1").unwrap() < m.find("M1").unwrap());
+        let k = kept_examples(built, yours);
+        assert!(k.starts_with("## Example: \"mine\"") && k.contains("M1"));
+        assert!(!k.contains("old A") && !k.contains("A1") && !k.contains("B1"));
+        assert_eq!(kept_examples(built, ""), "");
     }
 }

@@ -193,7 +193,22 @@ pub async fn stream_until(
     } else {
         let mut messages = vec![];
         let has_image = req.messages.iter().any(|m| m.parts.iter().any(|p| p.image.is_some()));
-        if model.cache_control || has_image {
+        // Explicit 12-hour caching only when your habits make it pay (see
+        // store::long_cache_pays); otherwise OpenAI's automatic cache, whose
+        // first uncached request bills at the plain input price.
+        let explicit = openai_explicit(model) && store::long_cache_pays();
+        if explicit {
+            // Only the marked prefixes are written: the teaching prompt for 12
+            // hours, the document for 30 minutes. The per-question tail is never
+            // written, so it bills at the plain input price.
+            let ttl = "12h";
+            let sys: Vec<Value> = req.system.iter().filter(|p| !p.text.trim().is_empty()).map(|p| oa_explicit(p, ttl)).collect();
+            messages.push(json!({"role": "system", "content": sys}));
+            for m in &req.messages {
+                let parts: Vec<Value> = m.parts.iter().filter(|p| keep(p)).map(|p| oa_explicit(p, "30m")).collect();
+                messages.push(json!({"role": m.role, "content": parts}));
+            }
+        } else if model.cache_control || has_image {
             // Content as parts so Claude-via-OpenRouter gets the same cache breakpoints
             // as the direct Anthropic adapter (system + me.md + examples, then Block A).
             let sys = |p: &Part| if model.cache_control { block(p) } else { json!({"type": "text", "text": p.text}) };
@@ -220,6 +235,15 @@ pub async fn stream_until(
         });
         if model.provider == "openrouter" {
             body["usage"] = json!({"include": true});
+        }
+        if openai_explicit(model) {
+            // The cache lives with one provider. Ask for OpenAI itself every
+            // time (others only if it is down), so a break longer than
+            // OpenRouter's one-hour sticky routing doesn't land on a cold copy.
+            body["provider"] = json!({"order": ["openai"], "allow_fallbacks": true});
+        }
+        if explicit {
+            body["prompt_cache_options"] = json!({"mode": "explicit", "ttl": "30m"});
         }
         merge_extra(&mut body, &model.extra);
         let mut r = CLIENT.post(format!("{base}/chat/completions")).bearer_auth(key);
@@ -332,7 +356,44 @@ pub async fn stream_until(
             }
         }
     }
+    check_explicit(model, req, &usage);
     Ok(usage)
+}
+
+/// GPT-5.6 and newer through OpenRouter take explicit cache breakpoints with
+/// a lifetime of their own ("30m" or "12h"). Older OpenAI models cache
+/// automatically and charge nothing extra to write, so they are left alone.
+pub fn openai_explicit(model: &ModelDef) -> bool {
+    if model.provider != "openrouter" || EXPLICIT_REFUSED.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let Some(rest) = model.id.strip_prefix("openai/gpt-") else { return false };
+    let version: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let mut nums = version.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+    (nums.next().unwrap_or(0), nums.next().unwrap_or(0)) >= (5, 6)
+}
+
+/// Set when a long prompt sent with explicit breakpoints came back neither
+/// read from nor written to the cache: the breakpoints were not understood,
+/// so go back to automatic caching until Maven restarts.
+static EXPLICIT_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn check_explicit(model: &ModelDef, req: &Req, usage: &Usage) {
+    let long = req.system.iter().map(|p| p.text.len()).sum::<usize>() > 8000;
+    let counted = usage.input + usage.cache_read + usage.cache_write > 0;
+    if openai_explicit(model) && store::long_cache_pays() && long && counted && !usage.stopped && usage.cache_read == 0 && usage.cache_write == 0 {
+        eprintln!("[maven] {}: explicit cache breakpoints were ignored; using automatic caching", model.label);
+        EXPLICIT_REFUSED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A text part with an OpenAI explicit cache breakpoint after it when marked.
+fn oa_explicit(p: &Part, ttl: &str) -> Value {
+    let mut v = oa_block(p, false);
+    if p.cache && p.image.is_none() {
+        v["prompt_cache_breakpoint"] = json!({"mode": "explicit", "ttl": ttl});
+    }
+    v
 }
 
 /// OpenAI-compatible content part (OpenRouter, Gemini, OpenAI).
@@ -456,6 +517,29 @@ fn http_error(label: &str, who: &str, status: u16, msg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn model(provider: &str, id: &str) -> ModelDef {
+        serde_json::from_value(json!({"provider": provider, "id": id, "label": id, "input": 2.0, "output": 10.0})).unwrap()
+    }
+
+    #[test]
+    fn explicit_cache_breakpoints_only_for_new_openai_models_on_openrouter() {
+        assert!(openai_explicit(&model("openrouter", "openai/gpt-6.2-sol")));
+        assert!(openai_explicit(&model("openrouter", "openai/gpt-5.6")));
+        assert!(!openai_explicit(&model("openrouter", "openai/gpt-5.5")));
+        assert!(!openai_explicit(&model("openrouter", "openai/gpt-oss-120b")));
+        assert!(!openai_explicit(&model("openrouter", "anthropic/claude-haiku-5.5")));
+        assert!(!openai_explicit(&model("openai", "gpt-6.2-sol")));
+    }
+
+    #[test]
+    fn breakpoints_carry_their_lifetime_and_unmarked_parts_none() {
+        let v = oa_explicit(&part("teaching prompt", true), "12h");
+        assert_eq!(v["prompt_cache_breakpoint"], json!({"mode": "explicit", "ttl": "12h"}));
+        assert_eq!(v["text"], "teaching prompt");
+        assert!(oa_explicit(&part("question", false), "30m").get("prompt_cache_breakpoint").is_none());
+        assert!(oa_explicit(&image_part("image/png", "AAAA"), "30m").get("prompt_cache_breakpoint").is_none());
+    }
 
     #[test]
     fn a_spent_key_limit_is_not_a_bad_key() {
