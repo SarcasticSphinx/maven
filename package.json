@@ -9,7 +9,9 @@
     "helper": "sh scripts/build-helper.sh",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
-    "app": "sh scripts/unlock-signing.sh && tauri build --bundles app"
+    "app": "sh scripts/unlock-signing.sh && tauri build --bundles app",
+    "test": "node scripts/test.mjs",
+    "check:visual": "node scripts/visual-check.mjs"
   },
   "dependencies": {
     "@fontsource-variable/fredoka": "5.3.0",

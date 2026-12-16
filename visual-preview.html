@@ -11,32 +11,8 @@
     <script type="module">
       import "/src/dev/mock.ts";
       import "/src/board/main.tsx";
-      const lesson = [
-        { plan: "panels: the trap, then the fix; sequence + code inside; 3D at the end" },
-        { say: "Two worlds: on the left the attack, on the right the fix.", board: [
-          { type: "frame", id: "f1", text: "1 · The trap", color: "red" },
-          { type: "frame", id: "f2", text: "2 · The fix", color: "green" },
-          { type: "arrow", id: "w1", from: "f1", to: "f2", text: "add a token" } ] },
-        { say: "The attacker's page and your logged-in bank.", board: [
-          { type: "icon", id: "atk", icon: "venetian-mask", text: "evil.com", color: "red", in: "f1" },
-          { type: "icon", id: "you", icon: "laptop", text: "your browser", color: "blue", in: "f1" },
-          { type: "box", id: "bank", text: "bank.com", shape: "rect", icon: "landmark", color: "green", in: "f1" },
-          { type: "arrow", from: "atk", to: "you", text: "hidden form" },
-          { type: "arrow", from: "you", to: "bank", text: "POST + cookie", color: "red" } ] },
-        { say: "The forged form, line by line.", board: [
-          { type: "code", id: "c1", lang: "html", in: "f1", text: "<form action=\"https://bank.com/transfer\" method=\"POST\">\n  <input name=\"to\" value=\"ATTACKER\">\n</form>\n<script>document.forms[0].submit()<\/script>", highlight: [2, 4], label: "auto-submits" } ] },
-        { say: "With a token, the bank rejects the forged request.", board: [
-          { type: "sequence", id: "s1", in: "f2", text: "token check", actors: [{ name: "Browser", icon: "app-window" }, { name: "Bank", icon: "landmark", color: "green" }],
-            steps: [{ from: "Browser", to: "Bank", text: "POST, no token", color: "red" }, { note: "token missing", over: "Bank" }, { from: "Bank", to: "Browser", text: "403 rejected", color: "green" }] },
-          { type: "box", id: "untrusted", text: "untrusted input", shape: "diamond", color: "red", fill: "hachure", in: "f2" } ] },
-        { say: "And the layers your request passes through.", board: [
-          { type: "model3d", id: "m1", text: "down the stack", objects: [
-            { id: "app", shape: "box", pos: [0, 3, 0], size: [3, 0.5, 2], color: "violet", label: "HTTP" },
-            { id: "tcp", shape: "box", pos: [0, 2, 0], size: [3, 0.5, 2], color: "blue", label: "TCP" },
-            { id: "ip", shape: "box", pos: [0, 1, 0], size: [3, 0.5, 2], color: "green", label: "IP" },
-            { id: "link", shape: "cylinder", pos: [0, 0, 0], size: [2, 0.5, 2], color: "orange", label: "Wi-Fi" } ],
-            links: [{ from: "app", to: "tcp", flow: true }, { from: "tcp", to: "ip", flow: true }, { from: "ip", to: "link", flow: true }] } ] },
-      ];
+      import { VISUAL } from "/src/dev/lessons.ts";
+      const lesson = VISUAL;
       setTimeout(() => {
         const emit = window.__mavenEmitEvent;
         emit("board:open", { phase: "capturing", app: "Firefox", from: [40, 40] });

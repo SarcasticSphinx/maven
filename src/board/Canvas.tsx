@@ -522,6 +522,9 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
       const el = nodeEls.current.get(it.id!);
       const r = pos.current.get(it.id!);
       if (el && r) {
+        // a part that grew (a scene gains nodes, a structure cells) counts as
+        // placed again, so the board grows and re-fits instead of cutting it off
+        if (Math.abs(r.w - el.offsetWidth) > 1 || Math.abs(r.h - el.offsetHeight) > 1) placedAny = true;
         r.w = el.offsetWidth;
         r.h = el.offsetHeight;
       }
