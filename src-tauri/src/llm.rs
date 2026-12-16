@@ -390,6 +390,11 @@ pub struct ObjectScanner {
 }
 
 impl ObjectScanner {
+    /// The object still being written, from its opening brace (None between objects).
+    pub fn partial(&self) -> Option<&str> {
+        self.start.filter(|_| self.depth > 0).and_then(|s| self.buf.get(s..))
+    }
+
     pub fn push(&mut self, text: &str) -> Vec<Value> {
         let mut out = vec![];
         for ch in text.chars() {
@@ -501,6 +506,12 @@ mod tests {
         assert_eq!(got[0]["say"], "a {curly} \"quote\"");
         assert_eq!(got[0]["board"][0]["text"], "x");
         assert_eq!(got[1]["say"], "two");
+        // the object still being written
+        let mut s = ObjectScanner::default();
+        s.push("{\"say\": \"hi\"}\n{\"say\": \"next\", \"board\": [");
+        assert_eq!(s.partial(), Some("{\"say\": \"next\", \"board\": ["));
+        s.push("]}");
+        assert_eq!(s.partial(), None);
     }
 
     #[test]

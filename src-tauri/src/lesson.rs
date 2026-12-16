@@ -252,6 +252,7 @@ pub fn route(state: &AppState, mode: &str) -> Result<Route> {
         "deeper" => &r.deeper,
         "expert" => &r.expert,
         "question" => &r.question,
+        "chat" => &r.chat,
         "utility" | "summary" => &r.utility,
         // Visualize gets the stronger model only while the month's budget has
         // room (under 60% spent); after that it uses the everyday model, so a
@@ -465,11 +466,24 @@ pub struct LessonArgs {
     pub clarified: bool,
     /// Asked in the middle of another lesson: runs beside it instead of replacing it.
     pub aside: bool,
+    /// Small talk ("chat"): the app they were in, read only if the small model
+    /// hands the request to the teacher.
+    #[serde(skip)]
+    pub front: Option<Value>,
 }
 
-pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
+pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
     let state = app.state::<AppState>();
     let started = Instant::now();
+    if args.mode == "chat" {
+        let said = args.focus.clone().unwrap_or_default();
+        if run_chat(&app, &id, &said, args.aside, started).await {
+            return;
+        }
+        // It needs teaching after all: read the app they were in, as any question does.
+        args.mode = "ask".into();
+        crate::read_context(&app, &args.front.take().unwrap_or_else(|| json!({}))).await;
+    }
     // A question asked in the middle of a lesson: answered beside it, the lesson waits.
     let aside = args.aside;
     let Some(session) = state.session.lock().clone() else {
@@ -503,13 +517,17 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     // words that are really there. Wait briefly for the screen read.
     let mut screen = String::new();
     if let Some(native) = state.native.get().cloned() {
+        let mut ready = false;
         for _ in 0..15 {
-            if state.ocr_ready.load(std::sync::atomic::Ordering::SeqCst) {
+            ready = state.ocr_ready.load(std::sync::atomic::Ordering::SeqCst);
+            if ready {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        for _ in 0..6 {
+        // Once the screen read has finished, an empty screen is just empty:
+        // asking again only added up to 1.2 s before every answer.
+        for _ in 0..if ready { 1 } else { 4 } {
             screen = native.call("screenText", json!({"limit": 3500}), 800).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
             if !screen.trim().is_empty() {
                 break;
@@ -577,6 +595,7 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     // The harness: the plan line says how much to draw (and the lesson is held
     // to it); a clarifying question before any teaching stops the lesson there.
     let mut gate = Gate::new(&mode);
+    let (mut led, mut lead_pending) = (false, false);
     // Everything before this (the screen read) is waiting the model never sees.
     let sent_ms = started.elapsed().as_millis() as u64;
     let result = llm::stream_until(&cfg, &route.model, &route.api_key, &req, |t| {
@@ -595,6 +614,17 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
                     let _ = app2.emit("lesson:title", json!({"id": id2, "aside": aside, "title": t}));
                 }
             }
+            // The first step's words were already spoken (see below): what is
+            // left of it is its drawing, shown as it arrives.
+            let mut obj = obj;
+            let rest_of_lead = lead_pending;
+            if lead_pending {
+                lead_pending = false;
+                if let Some(m) = obj.as_object_mut() {
+                    m.remove("say");
+                }
+            }
+            let shown_before = gate.shown;
             for act in gate.feed(obj, lesson_steps) {
                 ttft.get_or_insert(started.elapsed().as_millis());
                 let step = match act {
@@ -604,8 +634,31 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
                 let _ = app2.emit("lesson:step", json!({"id": id2, "aside": aside, "index": index, "step": step}));
                 index += 1;
             }
+            if rest_of_lead && gate.shown > shown_before {
+                gate.shown -= 1; // the words and the drawing are one step of the lesson
+            }
             if gate.closed() {
                 return false; // the rest waits for their answer
+            }
+        }
+        // Speak from the first sentence: once the first step's "say" is written
+        // and the model has moved on to its drawing, the voice starts while the
+        // drawing is still being written (a scene can take a couple of seconds).
+        if !led && gate.planned.is_some() && gate.shown == 0 && !gate.closed() {
+            if let Some((say, tone)) = scanner.partial().and_then(harness::lead_say) {
+                led = true;
+                let mut first = json!({"say": say});
+                if let Some(t) = tone {
+                    first["tone"] = json!(t);
+                }
+                for act in gate.feed(first, lesson_steps) {
+                    if let Act::Step(step) = act {
+                        ttft.get_or_insert(started.elapsed().as_millis());
+                        let _ = app2.emit("lesson:step", json!({"id": id2, "aside": aside, "index": index, "step": step}));
+                        index += 1;
+                        lead_pending = true;
+                    }
+                }
             }
         }
         true
@@ -683,12 +736,186 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
     maybe_summarize(app.clone(), session.doc_key.clone(), session.earlier.clone());
 }
 
+// ---------------------------------------------------------------- small talk
+
+/// The last few small-talk exchanges (when, what they said, what Maven said),
+/// so a chat can carry on for a turn or two. Forgotten after 15 minutes.
+static CHAT_LOG: parking_lot::Mutex<Vec<(Instant, String, String)>> = parking_lot::Mutex::new(Vec::new());
+
+/// The small-talk prompt: a few hundred tokens instead of the 22k teaching
+/// prompt, with who the learner is and what they studied lately.
+pub(crate) fn chat_system() -> String {
+    let me = store::read("me.md");
+    let me = if me.trim().is_empty() { store::sample_profile().to_string() } else { me };
+    let me: String = me.chars().take(1500).collect();
+    let recent = store::recent(6);
+    let now = chrono::Local::now().format("%A %H:%M");
+    format!(
+        "{}\nLEARNER PROFILE\n{me}\n\nWHAT THEY STUDIED RECENTLY\n{}\n\nTheir local day and time: {now}.\n",
+        include_str!("../defaults/chat.txt"),
+        if recent.trim().is_empty() { "nothing yet" } else { recent.as_str() }
+    )
+}
+
+/// What the small model wrote so far, as complete sentences to speak and the
+/// unfinished rest.
+pub(crate) fn take_sentences(buf: &mut String, end: bool) -> Vec<String> {
+    let mut out = vec![];
+    loop {
+        let chars: Vec<(usize, char)> = buf.char_indices().collect();
+        let cut = chars.windows(2).find(|w| matches!(w[0].1, '.' | '!' | '?') && w[1].1.is_whitespace()).map(|w| w[1].0);
+        match cut {
+            Some(at) => {
+                let s = buf[..at].trim().to_string();
+                buf.drain(..at);
+                if !s.is_empty() {
+                    out.push(s);
+                }
+            }
+            None => break,
+        }
+    }
+    if end {
+        let s = buf.trim().to_string();
+        buf.clear();
+        if !s.is_empty() {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Is this the small model handing the request to the teacher? `Some(true)`
+/// yes, `Some(false)` no, `None` too early to tell.
+pub(crate) fn handed_off(text: &str) -> Option<bool> {
+    let t: String = text.trim_start().trim_start_matches(['[', '*', '"', '`']).chars().take(5).collect::<String>().to_uppercase();
+    if t.is_empty() || ("TEACH".starts_with(&t) && t.len() < 5) {
+        None
+    } else {
+        Some(t == "TEACH")
+    }
+}
+
+/// Small talk, answered by a small fast model with a short prompt: no screen
+/// reading, no teaching prompt, and the first sentence is spoken as soon as it
+/// is written. Returns false when it should be a lesson after all (the small
+/// model said so, or it failed before saying anything): nothing has been shown.
+async fn run_chat(app: &AppHandle, id: &str, said: &str, aside: bool, started: Instant) -> bool {
+    let state = app.state::<AppState>();
+    let Ok(route) = route(&state, "chat") else { return false };
+    let cfg = store::load_models();
+    let mut messages = vec![];
+    {
+        let mut log = CHAT_LOG.lock();
+        log.retain(|(t, _, _)| t.elapsed() < Duration::from_secs(15 * 60));
+        for (_, q, a) in log.iter().rev().take(3).rev() {
+            messages.push(Msg { role: "user", parts: vec![part(q.clone(), false)] });
+            messages.push(Msg { role: "assistant", parts: vec![part(a.clone(), false)] });
+        }
+    }
+    messages.push(Msg { role: "user", parts: vec![part(said.to_string(), false)] });
+    let req = Req { system: vec![part(chat_system(), false)], messages, max_tokens: max_tokens_for(&cfg, "chat") };
+
+    let mut raw = String::new();
+    let mut pending = String::new();
+    let mut decided: Option<bool> = None;
+    let mut ttft: Option<u128> = None;
+    let mut index = 0usize;
+    let label = route.model.label.clone();
+    let speak = |s: String, index: &mut usize, ttft: &mut Option<u128>| {
+        ttft.get_or_insert(started.elapsed().as_millis());
+        let _ = app.emit("lesson:step", json!({"id": id, "aside": aside, "index": *index, "step": {"say": s, "tone": "friendly"}}));
+        *index += 1;
+    };
+    let sent_ms = started.elapsed().as_millis() as u64;
+    let result = llm::stream_until(&cfg, &route.model, &route.api_key, &req, |t| {
+        raw.push_str(t);
+        if decided.is_none() {
+            decided = handed_off(&raw);
+            match decided {
+                None => return true,
+                Some(true) => return false, // the teacher takes over
+                Some(false) => {
+                    let _ = app.emit(
+                        "lesson:start",
+                        json!({"id": id, "aside": aside, "mode": "chat", "selection": "", "focus": said, "model": label, "note": route.note,
+                               "source": "none", "title": "", "location": "", "chat": true}),
+                    );
+                    pending.push_str(&raw);
+                }
+            }
+        } else {
+            pending.push_str(t);
+        }
+        for s in take_sentences(&mut pending, false) {
+            speak(s, &mut index, &mut ttft);
+        }
+        true
+    })
+    .await;
+    let usage = match result {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("[maven] small talk: {e}");
+            if decided != Some(false) {
+                return false; // nothing shown yet: the teacher answers instead
+            }
+            Default::default()
+        }
+    };
+    let handoff = decided != Some(false);
+    if !handoff {
+        for s in take_sentences(&mut pending, true) {
+            speak(s, &mut index, &mut ttft);
+        }
+    }
+    let mut usage = usage;
+    usage.complete_estimate(&req, &raw);
+    let free = state.settings.read().gemini_free_tier;
+    let c = llm::cost(&route.model, &usage, free);
+    let total = started.elapsed().as_millis() as u64;
+    let mut row = store::UsageRow {
+        ts: chrono::Utc::now().to_rfc3339(),
+        mode: if handoff { "chat-handoff".into() } else { "chat".into() },
+        model: route.key_name.clone(),
+        input: usage.input,
+        output: usage.output,
+        cache_read: usage.cache_read,
+        cache_write: usage.cache_write,
+        cost: c,
+        ttft_ms: ttft.unwrap_or(0) as u64,
+        total_ms: total,
+        ..Default::default()
+    };
+    usage.timing_into(sent_ms, &mut row);
+    store::log_usage(&row);
+    if handoff {
+        return false;
+    }
+    if index == 0 {
+        speak("Hey! What would you like to learn?".into(), &mut index, &mut ttft);
+    }
+    {
+        let mut log = CHAT_LOG.lock();
+        log.push((Instant::now(), said.to_string(), raw.trim().to_string()));
+        let keep = log.len().saturating_sub(6);
+        log.drain(..keep);
+    }
+    let _ = app.emit(
+        "lesson:done",
+        json!({"id": id, "aside": aside, "cost": c, "ttft_ms": ttft, "total_ms": total, "usage": usage, "steps": index,
+               "spend": store::month_spend(), "cap": state.settings.read().monthly_cap, "draw": "none", "chat": true}),
+    );
+    true
+}
+
 /// Room for a lesson's answer. The model's hidden thinking counts against this
 /// limit too (0-2,600 tokens measured on one lesson), and a long think used to
 /// cut lessons off after a few steps. The model never sees the limit, so a
 /// lesson that fits is unchanged, and only tokens actually written are paid for.
 pub fn max_tokens_for(cfg: &store::ModelsConfig, mode: &str) -> u32 {
     let floor = match mode {
+        "chat" => 400,
         "quick" | "ask" => 8000,
         "question" => 6000,
         "deeper" | "expert" | "visualize" => 12000,
@@ -876,6 +1103,27 @@ mod tests {
         }
         assert_eq!(acts.len(), 1);
         assert!(matches!(&acts[0], Act::Ask(c) if c.options == vec!["SSR".to_string(), "SSRF".to_string()]));
+    }
+
+    #[test]
+    fn small_talk_speaks_sentence_by_sentence() {
+        let mut b = String::from("Going well, thanks! What are we");
+        assert_eq!(take_sentences(&mut b, false), vec!["Going well, thanks!"]);
+        assert_eq!(b, " What are we");
+        b.push_str(" learning today? Maybe more on heaps");
+        assert_eq!(take_sentences(&mut b, false), vec!["What are we learning today?"]);
+        assert_eq!(take_sentences(&mut b, true), vec!["Maybe more on heaps"]);
+        assert!(b.is_empty());
+        // the hand-off word, even split across chunks
+        assert_eq!(handed_off(""), None);
+        assert_eq!(handed_off("TE"), None);
+        assert_eq!(handed_off("TEACH"), Some(true));
+        assert_eq!(handed_off(" [TEACH]"), Some(true));
+        assert_eq!(handed_off("teach"), Some(true));
+        assert_eq!(handed_off("Teaching is fun"), Some(true)); // close enough: the teacher answers
+        assert_eq!(handed_off("Hey!"), Some(false));
+        assert_eq!(handed_off("T"), None);
+        assert_eq!(handed_off("Tired? Me too."), Some(false));
     }
 
     #[test]

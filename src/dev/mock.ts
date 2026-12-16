@@ -11,7 +11,7 @@ const emit = (event: string, payload: unknown) =>
 
 const settings = {
   hotkey: "Alt+Space", voice: "", speed: 1, quiet: false, pronunciations: {}, monthly_cap: 5, notes_dir: "",
-  denylist: [], routing: { quick: "or-haiku", question: "or-haiku", deeper: "haiku", expert: "sonnet", utility: "haiku", visualize: "sonnet" },
+  denylist: [], routing: { quick: "or-haiku", question: "or-haiku", deeper: "haiku", expert: "sonnet", utility: "haiku", visualize: "sonnet", chat: "or-nano" },
   annotations: true, theme: new URLSearchParams(location.search).get("theme") ?? "auto", gemini_free_tier: false,
   onboarded: true, last_learning_question: "", launch_at_login: false, lasso: true, capture_mode: "lasso", listen: true, voice_input: true, barge_in: true, cursor_color: "#F24822",
 };

@@ -515,10 +515,260 @@ pub fn clarify_json(c: &Clarify) -> Value {
     json!({"ask": c.ask, "options": c.options})
 }
 
+// ---------------------------------------------------------------- talk or teach
+
+/// Which way a spoken request goes. Small talk ("hey there, how's it going",
+/// "thanks!", "who are you?") doesn't need the 22k-token teaching prompt, the
+/// screen read or the teaching model: a small fast model answers it in a
+/// sentence or two. Anything that might be a learning question goes to the
+/// teacher as before, so lessons never get the small model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// Clearly social: greetings, thanks, goodbyes, "who are you".
+    Talk,
+    /// Sounds like general conversation ("I'm nervous about my exam"), but
+    /// the small model hands it to the teacher if it turns out to need teaching.
+    MaybeTalk,
+    /// A learning question, or anything about the screen: the full lesson.
+    Teach,
+}
+
+/// Social phrases, as words. Longest first wins where two overlap.
+const SOCIAL: &[&str] = &[
+    // greetings and how-are-yous
+    "hey", "hi", "hello", "hiya", "yo", "howdy", "heya", "sup", "greetings", "good morning", "good afternoon", "good evening", "morning", "evening",
+    "whats up", "what is up", "wassup", "whats going on", "whats new", "whats new with you", "whats good", "whats happening", "hows it going", "how is it going", "how are you", "how are you doing", "how you doing",
+    "how are ya", "hows you", "how have you been", "how was your day", "hows your day", "how is your day", "how is your day going", "hows your day going",
+    "hows everything", "how is everything", "how are things", "hows life", "how is life", "long time no see", "nice to meet you", "good to see you",
+    "good to hear", "glad to hear", "are you there", "you there", "can you hear me", "are you listening", "are you awake",
+    // about Maven
+    "who are you", "whats your name", "what is your name", "what are you", "what can you do", "what do you do", "how can you help", "how can you help me",
+    "who made you", "who built you", "who created you", "are you a robot", "are you an ai", "are you real", "are you human", "how old are you",
+    "do you like me", "i like you", "i love you", "you are awesome", "youre awesome", "you are great", "youre great", "you are the best", "youre the best",
+    // thanks and reactions
+    "thanks", "thank you", "thank you so much", "thanks a lot", "thanks so much", "cheers", "appreciate it", "much appreciated", "nice", "cool", "awesome",
+    "great", "perfect", "amazing", "wow", "good job", "well done", "nice job", "great job", "love it", "lol", "haha", "got it", "makes sense",
+    "that makes sense", "i see", "i get it", "i got it", "understood", "sounds good", "alright", "all right", "fair enough", "that was great",
+    "that was helpful", "that helped", "that was awesome", "that was cool", "very helpful", "so helpful", "sorry", "my bad", "no worries", "no problem",
+    // goodbyes
+    "bye", "goodbye", "bye bye", "see you", "see ya", "see you later", "see you soon", "talk later", "talk to you later", "catch you later", "later",
+    "good night", "goodnight", "night", "thats all", "thats it", "im done", "i am done", "thats all for now", "take care", "have a good one",
+    // how they are
+    "im good", "im fine", "im great", "im okay", "im ok", "im alright", "i am good", "i am fine", "im doing good", "im doing well", "im doing great",
+    "doing good", "doing well", "doing great", "doing fine", "not bad", "pretty good", "all good", "good", "fine", "same here", "me too",
+];
+
+/// Words that add nothing once the social phrases are gone.
+const SOCIAL_FILLER: &[&str] = &[
+    "there", "maven", "buddy", "man", "dude", "friend", "bro", "mate", "pal", "again", "so", "much", "very", "really", "today", "tonight", "too", "just",
+    "oh", "well", "um", "uh", "umm", "hmm", "and", "you", "yeah", "yes", "yep", "no", "nope", "please", "the", "a", "actually", "also", "pretty", "guys",
+    "sir", "all", "ok", "okay", "then", "for", "now", "everyone", "everybody", "it", "is", "that", "was", "this", "morning", "how", "about", "what", "your",
+    "doing", "its", "but", "hey", "hi", "hello", "been", "going", "lately", "anyway", "anyways", "back", "here", "my",
+];
+
+/// Words and phrases that make it a learning question (or point at the screen).
+const TEACH_CUES: &[&str] = &[
+    "explain", "teach", "learn", "learning", "define", "definition", "meaning", "mean", "means", "stand for", "stands for", "difference", "differences",
+    "compare", "solve", "calculate", "compute", "prove", "proof", "derive", "formula", "equation", "example", "examples", "visualize", "visualise", "draw",
+    "show me", "sketch", "tell me about", "tell me more", "quiz", "test me", "understand", "dont get", "confused", "stuck", "help me with", "help me understand",
+    "what is", "whats a", "whats an", "whats the", "what are", "what does", "what do", "what was", "what were", "how does", "how do", "how did", "how is",
+    "how can", "how to", "how many", "how much", "why", "when did", "when was", "where is", "where does", "who is", "who was", "who invented", "which",
+    "is it true", "does it", "can it", "look up", "search", "find", "latest", "news", "code", "error", "bug", "function", "algorithm", "math",
+    // the screen
+    "this", "these", "those", "that one", "here", "screen", "page", "selected", "highlighted", "circled", "above", "below", "on my screen",
+];
+
+/// Openers of general talk about themselves or Maven ("I'm nervous about…",
+/// "my exam is tomorrow", "do you ever sleep").
+const TALK_OPENERS: &[&str] = &[
+    "i", "im", "ive", "id", "ill", "my", "me", "we", "were", "lets", "do you", "are you", "can you tell me a joke", "tell me a joke", "say something",
+    "you", "youre", "guess what", "good", "bad",
+];
+
+fn words_of(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .replace(['’', '‘'], "'")
+        .split(|c: char| c.is_whitespace() || c == '-' || c == '/' || c == ',')
+        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Does `phrase` (as words) appear in `words` at `i`?
+fn phrase_at(words: &[String], i: usize, phrase: &[&str]) -> bool {
+    i + phrase.len() <= words.len() && phrase.iter().enumerate().all(|(k, p)| words[i + k] == *p)
+}
+
+fn has_phrase(words: &[String], list: &[&str]) -> bool {
+    list.iter().any(|p| {
+        let p: Vec<&str> = p.split(' ').collect();
+        (0..words.len()).any(|i| phrase_at(words, i, &p))
+    })
+}
+
+/// Which lane a spoken request (nothing circled) goes to. Conservative: when
+/// in doubt it is a lesson.
+pub fn lane(said: &str) -> Lane {
+    let words = words_of(said);
+    if words.is_empty() || words.len() > 30 {
+        return Lane::Teach;
+    }
+    // Numbers or sums ("what's 12 times 7") are questions.
+    if said.chars().any(|c| c.is_ascii_digit() || "+=*^√∫π%".contains(c)) {
+        return Lane::Teach;
+    }
+    // Take the social phrases out, longest first.
+    let mut social: Vec<Vec<&str>> = SOCIAL.iter().map(|p| p.split(' ').collect()).collect();
+    social.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let mut rest: Vec<String> = vec![];
+    let mut social_hit = false;
+    let mut i = 0;
+    'outer: while i < words.len() {
+        for p in &social {
+            if phrase_at(&words, i, p) {
+                social_hit = true;
+                i += p.len();
+                continue 'outer;
+            }
+        }
+        rest.push(words[i].clone());
+        i += 1;
+    }
+    let rest: Vec<String> = rest.into_iter().filter(|w| !SOCIAL_FILLER.contains(&w.as_str())).collect();
+    if rest.is_empty() {
+        return if social_hit { Lane::Talk } else { Lane::Teach };
+    }
+    if has_phrase(&words_of(&rest.join(" ")), TEACH_CUES) || has_phrase(&words, &["what does", "what is", "how does", "explain", "this", "here", "screen"]) {
+        return Lane::Teach;
+    }
+    // Something left over, no sign of a lesson: general talk if it opens like it.
+    let opener = words.iter().skip_while(|w| social.iter().any(|p| p.len() == 1 && p[0] == w.as_str()) || ["maven", "there", "oh", "well", "so", "um", "uh", "yeah", "ok", "okay", "and", "but", "anyway"].contains(&w.as_str())).cloned().collect::<Vec<_>>();
+    let opens = TALK_OPENERS.iter().any(|o| {
+        let o: Vec<&str> = o.split(' ').collect();
+        phrase_at(&opener, 0, &o)
+    });
+    if words.len() <= 20 && opens {
+        return Lane::MaybeTalk;
+    }
+    Lane::Teach
+}
+
+/// The first `"say"` of a step that is still streaming, once it is complete
+/// and the step has moved on to its drawing ("board" or "screen"): the voice
+/// can start while the drawing is still being written. `partial` is the
+/// object so far, from its opening brace. None while the say is still being
+/// written, or for a plan line, a clarifying question or a check-in (those
+/// wait for the whole object).
+pub fn lead_say(partial: &str) -> Option<(String, Option<String>)> {
+    let (mut depth, mut in_str, mut esc) = (0i32, false, false);
+    let mut str_start = 0usize;
+    let mut last_str: Option<(usize, usize)> = None;
+    let mut key: Option<String> = None;
+    let (mut say, mut tone): (Option<String>, Option<String>) = (None, None);
+    let mut expect_value = false;
+    for (i, ch) in partial.char_indices() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_str = false;
+                if depth == 1 {
+                    let lit = &partial[str_start..=i];
+                    if expect_value {
+                        let v: Option<String> = serde_json::from_str(lit).ok();
+                        match key.as_deref() {
+                            Some("say") => say = v,
+                            Some("tone") => tone = v,
+                            _ => {}
+                        }
+                        expect_value = false;
+                        key = None;
+                    } else {
+                        last_str = Some((str_start, i));
+                    }
+                }
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_str = true;
+                str_start = i;
+            }
+            '{' | '[' => {
+                if depth == 1 && expect_value {
+                    expect_value = false;
+                }
+                depth += 1;
+            }
+            '}' | ']' => depth -= 1,
+            ':' if depth == 1 => {
+                let Some((s, e)) = last_str.take() else { continue };
+                let k: String = serde_json::from_str(&partial[s..=e]).unwrap_or_default();
+                match k.as_str() {
+                    "plan" | "ask" | "clarify" | "options" | "checkin" | "steps" => return None,
+                    "board" | "screen" => return say.filter(|s| !s.trim().is_empty()).map(|s| (s, tone)),
+                    _ => {}
+                }
+                key = Some(k);
+                expect_value = true;
+            }
+            ',' if depth == 1 => {
+                expect_value = false;
+                key = None;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn small_talk_goes_to_the_fast_lane() {
+        for t in ["hey there, how's it going", "Hey there! How’s it going?", "hi maven", "how are you doing today", "thanks!", "thank you so much, that was helpful",
+                  "who are you", "what can you do", "good morning", "bye", "ok cool thanks", "what's up", "I'm good, how are you?", "see you later maven"] {
+            assert_eq!(lane(t), Lane::Talk, "{t}");
+        }
+        for t in ["I'm so nervous about my exam tomorrow", "tell me a joke", "I'm tired", "my day was rough", "do you ever sleep"] {
+            assert_eq!(lane(t), Lane::MaybeTalk, "{t}");
+        }
+        for t in ["hey can you explain recursion", "what's a monad", "thanks, what is a closure", "what does this mean", "what's up with this code",
+                  "how does TCP work", "why is the sky blue", "what's 12 times 7", "photosynthesis", "binary search trees", "I don't get integrals",
+                  "I'm confused about pointers", "hey what is SSRF", "who invented the transistor", "explain", "draw me a heap", "visualize a neural network",
+                  "hi, how do I solve this equation", "tell me about black holes", "good morning, what's the difference between TCP and UDP", ""] {
+            assert_eq!(lane(t), Lane::Teach, "{t}");
+        }
+    }
+
+    #[test]
+    fn voice_leads_once_the_first_say_is_written() {
+        // still writing the say: wait
+        assert_eq!(lead_say(r#"{"say": "A heap is a tree where"#), None);
+        // say done, tone done, but the drawing hasn't started: wait (more keys may come)
+        assert_eq!(lead_say(r#"{"say": "A heap is a tree.", "tone": "curious""#), None);
+        // the drawing has started: speak now
+        let got = lead_say(r#"{"say": "A heap is a tree. Its top is \"smallest\".", "tone": "curious", "board": [{"type": "scene", "id": "s1", "nodes": [{"#).unwrap();
+        assert_eq!(got.0, "A heap is a tree. Its top is \"smallest\".");
+        assert_eq!(got.1.as_deref(), Some("curious"));
+        // screen marks count as the heavy part too; no tone is fine
+        assert_eq!(lead_say(r#"{"say":"Look here.","screen":["#).unwrap(), ("Look here.".to_string(), None));
+        // braces and the word board inside strings don't fool it
+        assert_eq!(lead_say(r#"{"say": "the {board}: \"board\":", "tone": "calm""#), None);
+        // a plan line, a question or a check-in waits for the whole object
+        assert_eq!(lead_say(r#"{"plan": "x", "say": "hi", "board": ["#), None);
+        assert_eq!(lead_say(r#"{"say": "Which one?", "ask": true, "board": ["#), None);
+        assert_eq!(lead_say(r#"{"say": "Make sense?", "checkin": true, "board": ["#), None);
+        // board before say: nothing to lead with
+        assert_eq!(lead_say(r#"{"board": [{"type": "write"}], "say": "x""#), None);
+        assert_eq!(lead_say(r#"{"say": "  ", "board": ["#), None);
+    }
 
     #[test]
     fn plan_reads_draw_levels() {
