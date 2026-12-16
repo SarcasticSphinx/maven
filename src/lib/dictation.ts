@@ -1,8 +1,8 @@
 // Voice input for Maven's text boxes, on by default (Settings → "Talk instead of typing").
 //
 // Uses the helper's on-device speech recogniser (the same one that listens
-// after you select something). Words appear in the box as you speak; when
-// you pause, what you said is sent. Typing in the box stops listening, so
+// after you select something). What you say is never shown on screen: the
+// box only says it heard you (`got`); when you pause, what you said is sent. Typing in the box stops listening, so
 // the keyboard always still works. Maven never listens while it is speaking
 // (callers start it after speech ends), so it can't hear itself.
 //
@@ -13,7 +13,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, on } from "./api";
 
-type Target = { set: (text: string) => void; done: (text: string) => void; quiet?: () => void; wait?: number; hold?: boolean };
+type Target = { set?: (text: string) => void; done: (text: string) => void; quiet?: () => void; wait?: number; hold?: boolean };
 
 /** A pause this long ends what you're saying (hands-free). */
 export const PAUSE_S = 2.0;
@@ -25,6 +25,8 @@ let nextSid = 0;
 export function useDictation(onError?: (msg: string) => void) {
   const [on_, setOn] = useState(false);
   const [level, setLevel] = useState(0);
+  // Something has been heard in this session (the words themselves are never shown).
+  const [got, setGot] = useState(false);
   const target = useRef<Target | null>(null);
   // Each session has its own id; events from other sessions (Maven listening
   // after Control + Option, an older box) are never mistaken for ours.
@@ -40,7 +42,7 @@ export function useDictation(onError?: (msg: string) => void) {
       if (!t || !ev.event.startsWith("listen_") || ev.sid !== sid.current) return;
       if (ev.event === "listen_partial") {
         heard.current = ev.text ?? "";
-        t.set(ev.text ?? "");
+        setGot(!!heard.current.trim());
       }
       else if (ev.event === "listen_level") setLevel(ev.level ?? 0);
       else if (ev.event === "listen_end") {
@@ -48,6 +50,7 @@ export function useDictation(onError?: (msg: string) => void) {
         live.current = false;
         setOn(false);
         setLevel(0);
+        setGot(false);
         const text = (ev.text ?? "").trim();
         const ended = ev.reason === "cancel" || ev.reason === "replaced"; // stopped, not finished
         if (text && !ended) t.done(text);
@@ -65,6 +68,7 @@ export function useDictation(onError?: (msg: string) => void) {
     heard.current = "";
     live.current = false;
     pendingRelease.current = null;
+    setGot(false);
     setOn(true);
     // Hands-free: up to 8 s to start talking, a 2 s pause ends it. Held: until let go.
     api
@@ -110,11 +114,12 @@ export function useDictation(onError?: (msg: string) => void) {
     live.current = false;
     setOn(false);
     setLevel(0);
+    setGot(false);
     void api.native("stopListen", { reason: "cancel", sid: sid.current }).catch(() => {});
   }
 
   /** Held right now (push to talk), as opposed to hands-free. */
   const holding = () => !!target.current?.hold;
 
-  return { listening: on_, level, start, stop, release, holding };
+  return { listening: on_, level, got, start, stop, release, holding };
 }

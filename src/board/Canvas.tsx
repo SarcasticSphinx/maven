@@ -44,6 +44,7 @@ const WIDTH = 600; // preferred content width before wrapping to a new row
 const GAP_X = 66;
 const GAP_Y = 54;
 const MARGIN = 16;
+const FIT_MIN = 0.6; // smallest automatic zoom: past this, pan to the newest part
 const PAD = 26; // space kept around the drawing inside the board
 const MIN_ZOOM = 0.3;
 const MAX_ZOOM = 2.5;
@@ -324,14 +325,16 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   };
 
-  /** Centre the drawing at its current zoom (100% unless you zoomed); never shrink it. */
+  /** Centre the drawing at its current zoom (100% unless you zoomed). When the
+   *  board can't grow enough (the screen's edge), zoom out just enough that the
+   *  whole drawing shows, rather than cutting labels off at the edge. */
   const fit = (animate = true) => {
     const vp = viewport.current;
     const box = contentBox();
     if (!vp || !box) return;
     const vw = vp.clientWidth;
     const vh = vp.clientHeight;
-    const z = manual.current ? view.current.z : 1;
+    const z = manual.current ? view.current.z : Math.max(FIT_MIN, Math.min(1, vw / box.w, vh / box.h));
     let x = (vw - box.w * z) / 2 - box.x * z;
     let y = (vh - box.h * z) / 2 - box.y * z;
     const newest = pos.current.get(order.current[order.current.length - 1] ?? "");
@@ -494,7 +497,12 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
       if (![...pos.current.values()].some((r) => overlaps(c, r))) return c;
     }
     const b = bottom();
-    return settle({ x: b === null ? x0 + Math.max(0, (RW - w) / 2) : x0, y: b === null ? R.current.y0 : b + GAP_Y * 0.8, w, h });
+    if (b === null) return settle({ x: x0 + Math.max(0, (RW - w) / 2), y: R.current.y0, w, h });
+    // A new row: centred under what is already there, so the board reads as one column.
+    const mine = [...pos.current.entries()].filter(([pid]) => R.current.key === "" || inRegion(pid)).map(([, r]) => r);
+    const lo = Math.min(...mine.map((r) => r.x));
+    const hi = Math.max(...mine.map((r) => r.x + r.w));
+    return settle({ x: Math.max(x0, lo + (hi - lo - w) / 2), y: b + GAP_Y * 0.8, w, h });
   };
   const flowMap = useRef(new Map<string, string>());
 
@@ -508,6 +516,21 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
         r.w = el.offsetWidth;
         r.h = el.offsetHeight;
       }
+    }
+    // Things grow after they're placed (a scene gains nodes, a graph a slider):
+    // whatever was placed after them and now overlaps moves down out of the way,
+    // so nothing ever sits on top of anything else.
+    const placedIds = order.current.filter((id) => pos.current.has(id));
+    for (let k = 1; k < placedIds.length; k++) {
+      const r = pos.current.get(placedIds[k])!;
+      for (let n = 0; n < 80; n++) {
+        const hit = placedIds.slice(0, k).map((id) => pos.current.get(id)!).find((o) => overlaps(r, o));
+        if (!hit) break;
+        r.y = hit.y + hit.h + GAP_Y * 0.6;
+        placedAny = true;
+      }
+      const it = nodes.find((x) => x.id === placedIds[k]);
+      if (it) it.y = Math.round(r.y);
     }
     const pending = nodes.filter((it) => !pos.current.has(it.id!) && nodeEls.current.get(it.id!));
     const pendingIds = new Set(pending.map((p) => p.id!));

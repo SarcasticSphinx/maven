@@ -725,7 +725,6 @@ export function Board() {
       const q = raw.slice(b.start).join(" ");
       b.last = q;
       setBargeText(q);
-      setQuestion(q);
       // You've finished when the words stop coming for a moment.
       window.clearTimeout(b.timer);
       b.timer = window.setTimeout(() => void api.native("stopListen", { reason: "done", sid: b.sid }).catch(() => {}), 1400);
@@ -969,7 +968,7 @@ export function Board() {
       const png = await canvas.current?.snapshot().catch(() => undefined);
       const path = await api.keep({
         term: current?.term || selection,
-        transcript: transcriptRef.current.map((t) => (t.kind === "q" ? `**Q:** ${t.text}` : t.text)),
+        transcript: transcriptRef.current.filter((t) => t.kind !== "q").map((t) => t.text),
         script: script.current.join("\n"),
         png,
         as_example: asExample,
@@ -1003,11 +1002,11 @@ export function Board() {
   useEffect(() => {
     const live = phase === "lesson" || phase === "capturing" || phase === "context";
     const heard = listen
-      ? { text: listen.text, level: Math.round(listen.level * 10) / 10, hold: !!listen.hold }
+      ? { text: listen.text.trim() ? "…" : "", level: Math.round(listen.level * 10) / 10, hold: !!listen.hold }
       : dict.listening
-        ? { text: question, level: Math.round(dict.level * 10) / 10, hold: dict.holding() }
+        ? { text: dict.got ? "…" : "", level: Math.round(dict.level * 10) / 10, hold: dict.holding() }
         : bargeText !== null
-          ? { text: bargeText, level: 0.5 }
+          ? { text: bargeText.trim() ? "…" : "", level: 0.5 }
           : null;
     const st = {
       phase: live ? "lesson" : "idle",
@@ -1137,7 +1136,7 @@ export function Board() {
               <div className="listen-title">
                 {listen.hold ? (listen.text ? "Keep going, let go when you're done" : "Listening while you hold the key") : listen.text ? "Got it. Keep going, or pause to start" : "Which part? Say it, or wait a moment"}
               </div>
-              <div className="listen-text">{listen.text || (selection ? `“${short(selection, 90)}”` : "")}</div>
+              <div className="listen-text">{selection ? `“${short(selection, 90)}”` : ""}</div>
               <div className="row">
                 <button className="ghost" onClick={() => void api.native("stopListen", { reason: "skip" })}>
                   Explain all
@@ -1176,7 +1175,7 @@ export function Board() {
                 )}
                 <div className="clarify-foot">
                   <span className={`clarify-hint ${dict.listening ? "live" : ""}`}>
-                    {dict.listening ? (question ? `“${short(question, 70)}”` : "Listening… just say it") : "Or say it, or type it below"}
+                    {dict.listening ? (dict.got ? "Got it. Pause when you're done" : "Listening… just say it") : "Or say it, or type it below"}
                   </span>
                   <button className="clarify-skip" onClick={() => answerClarify("Use your best guess from what's on my screen.")}>
                     Your best guess
@@ -1243,13 +1242,12 @@ export function Board() {
         <AnimatePresence>
           {showTranscript && (
             <motion.div className="transcript" initial={{ x: "100%", opacity: 0.6 }} animate={{ x: 0, opacity: 1 }} exit={{ x: "100%", opacity: 0.6 }} transition={SPRING}>
-              {transcript.map((t, i) => (
+              {transcript.filter((t) => t.kind !== "q").map((t, i) => (
                 <motion.p key={i} className={t.kind} initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} transition={{ ...SPRING, delay: Math.min(i, 12) * 0.025 }}>
-                  {t.kind === "q" ? <b>You: </b> : null}
                   {t.text}
                 </motion.p>
               ))}
-              {!transcript.length && <p className="hint">Nothing said yet.</p>}
+              {!transcript.some((t) => t.kind !== "q") && <p className="hint">Nothing said yet.</p>}
             </motion.div>
           )}
         </AnimatePresence>
@@ -1372,10 +1370,14 @@ export function Board() {
               ? "Listening… let go of the key to send"
               : clarify
                 ? dict.listening
-                  ? "Listening… say what you meant"
+                  ? dict.got
+                    ? "Got it. Pause when you're done"
+                    : "Listening… say what you meant"
                   : "Type what you meant"
-                : dict.listening
-                  ? "Listening… just ask your follow-up"
+                : dict.listening || bargeText !== null
+                  ? dict.got || bargeText?.trim()
+                    ? "Got it. Pause when you're done"
+                    : "Listening… just ask your follow-up"
                   : ended
                     ? `Ask a follow-up: hold ${hotkeyLabel(settings?.hotkey ?? "Alt+Space")} and talk, or type`
                     : "Ask anything about this"

@@ -322,6 +322,31 @@ fn prompt_text(live: &str, name: &str) -> String {
     store::read(live)
 }
 
+/// The app's own example lessons (always the current ones, so a newer Maven's
+/// examples reach older installs), then the lessons you kept yourself from
+/// ~/Maven/examples.md. Sections of that file that are one of the app's own
+/// examples (an older copy of the defaults) are skipped.
+fn examples_text() -> String {
+    if std::env::var("MAVEN_PROMPT_DIR").ok().is_some_and(|d| !d.trim().is_empty()) {
+        return prompt_text("examples.md", "examples.md");
+    }
+    merge_examples(include_str!("../defaults/examples.md"), &store::read("examples.md"))
+}
+
+fn merge_examples(built_in: &str, yours: &str) -> String {
+    let heading = |sec: &str| sec.lines().next().unwrap_or("").trim().to_string();
+    let ours: std::collections::HashSet<String> = built_in.split("\n## Example").skip(1).map(heading).collect();
+    let mut out = built_in.trim_end().to_string();
+    for sec in yours.split("\n## Example").skip(1) {
+        if !ours.contains(&heading(sec)) {
+            out.push_str("\n\n## Example");
+            out.push_str(sec.trim_end());
+        }
+    }
+    out.push('\n');
+    out
+}
+
 pub fn system_parts() -> Vec<llm::Part> {
     let me = store::read("me.md");
     let me = if me.trim().is_empty() { store::sample_profile().to_string() } else { me };
@@ -334,7 +359,7 @@ pub fn system_parts() -> Vec<llm::Part> {
     vec![
         part(core, false),
         part(format!("LEARNER PROFILE (me.md)\n{me}"), false),
-        part(format!("EXAMPLES OF LESSONS THIS LEARNER LOVED (match tone and length)\n{}", prompt_text("examples.md", "examples.md")), true),
+        part(format!("EXAMPLES OF LESSONS THIS LEARNER LOVED (match tone and length)\n{}", examples_text()), true),
     ]
 }
 
@@ -824,5 +849,20 @@ mod tests {
     fn prose_becomes_spoken_steps() {
         let p = prose_steps("```\n## CSRF\nIt tricks your browser. The cookie goes along. So the bank trusts it!\n```");
         assert_eq!(p, vec!["CSRF It tricks your browser. The cookie goes along.".to_string(), "So the bank trusts it!".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod examples_tests {
+    use super::merge_examples;
+
+    #[test]
+    fn built_in_examples_always_come_first_and_kept_ones_follow() {
+        let built = "# Lessons\n\n## Example: \"a\"\nA1\n\n## Example: \"b\"\nB1\n";
+        let yours = "# Lessons\n\n## Example: \"a\"\nold A\n\n## Example: \"mine\" (kept)\nM1\n";
+        let m = merge_examples(built, yours);
+        assert!(m.contains("A1") && m.contains("B1") && m.contains("M1"));
+        assert!(!m.contains("old A"));
+        assert!(m.find("B1").unwrap() < m.find("M1").unwrap());
     }
 }

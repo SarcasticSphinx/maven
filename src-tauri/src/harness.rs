@@ -43,7 +43,7 @@ impl Draw {
 pub enum Size {
     /// A fact, a definition, a yes/no, a quick number: 1-3 steps.
     Short,
-    /// A normal "how does X work" / "explain this" lesson: 6-9 steps.
+    /// A normal "how does X work" / "explain this" lesson: 7-10 steps.
     Standard,
     /// A multi-part question, a proof, an algorithm traced end to end: 10-14 steps.
     Deep,
@@ -69,7 +69,7 @@ impl Size {
     pub fn max_steps(self) -> usize {
         match self {
             Size::Short => 4,
-            Size::Standard => 11,
+            Size::Standard => 12,
             Size::Deep => 16,
         }
     }

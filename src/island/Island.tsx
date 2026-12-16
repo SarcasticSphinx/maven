@@ -413,21 +413,14 @@ function Activity({ live }: { live: BoardState }) {
     );
   }
   const l = live.listening;
-  const mode = l ? "listen" : live.speaking && !live.paused ? "speak" : live.paused ? "paused" : "think";
-  const main = l
-    ? l.text || (live.greeting ? "Hey there, how can I help?" : "I'm listening…")
-    : mode === "speak" || mode === "paused"
+  if (l) return <RetroListen level={l.level} heard={!!l.text} hold={!!l.hold} greeting={!!live.greeting} />;
+  const mode = live.speaking && !live.paused ? "speak" : live.paused ? "paused" : "think";
+  const main =
+    mode === "speak" || mode === "paused"
       ? live.caption || live.title
       : "Thinking…";
-  const sub = l
-    ? l.hold
-      ? "Let go when you're done"
-      : l.text
-      ? "Pause when you're done"
-      : live.greeting
-        ? "Ask anything, or circle something on screen"
-        : "Anything else? Just ask"
-    : mode === "think"
+  const sub =
+    mode === "think"
       ? live.title
       : mode === "paused"
         ? "Paused"
@@ -435,12 +428,7 @@ function Activity({ live }: { live: BoardState }) {
   return (
     <div className="act-row">
       <div className="act-icon">
-        {mode === "listen" ? (
-          <span className="orb-sm">
-            <motion.i className="orb-sm-halo" animate={{ scale: 1 + (l?.level ?? 0) * 1.1, opacity: 0.3 + (l?.level ?? 0) * 0.6 }} transition={{ type: "spring", stiffness: 300, damping: 18 }} />
-            <Mic size={15} />
-          </span>
-        ) : mode === "speak" ? (
+        {mode === "speak" ? (
           <Bars big />
         ) : mode === "paused" ? (
           <Pause size={16} />
@@ -450,11 +438,130 @@ function Activity({ live }: { live: BoardState }) {
       </div>
       <div className="act-txt">
         <AnimatePresence mode="popLayout" initial={false}>
-          <motion.b className={mode === "speak" ? "two" : ""} key={mode === "speak" ? main : mode + (l?.text ? "t" : "")} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.18 }}>
+          <motion.b className={mode === "speak" ? "two" : ""} key={mode === "speak" ? main : mode} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.18 }}>
             {main}
           </motion.b>
         </AnimatePresence>
         {sub && <small>{sub}</small>}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Listening, retro style: a phosphor oscilloscope whose trace swings with your
+ * voice, an LED level meter with peak hold, and a blinking REC lamp. Your words
+ * are never shown, only that Maven is hearing you.
+ */
+function RetroListen({ level, heard, hold, greeting }: { level: number; heard: boolean; hold: boolean; greeting: boolean }) {
+  const scope = useRef<HTMLCanvasElement>(null);
+  const target = useRef(level);
+  target.current = level;
+  const [meter, setMeter] = useState({ lit: 0, peak: 0 });
+  useEffect(() => {
+    const c = scope.current;
+    const ctx = c?.getContext("2d");
+    if (!c || !ctx) return;
+    const dpr = window.devicePixelRatio || 1;
+    let W = 0;
+    let H = 0;
+    const size = () => {
+      W = c.clientWidth;
+      H = c.clientHeight;
+      c.width = Math.round(W * dpr);
+      c.height = Math.round(H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    size();
+    const ro = new ResizeObserver(size);
+    ro.observe(c);
+    let raf = 0;
+    let amp = 0;
+    let phase = 0;
+    let peak = 0;
+    let peakAt = 0;
+    let last = performance.now();
+    let lastLit = -1;
+    let lastPeak = -1;
+    const SEG = 12;
+    const frame = (now: number) => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      if (W < 8 || H < 8) {
+        raf = requestAnimationFrame(frame);
+        return;
+      }
+      // quick attack, slow release, like a real needle
+      const want = Math.min(1, Math.max(0, target.current));
+      amp += (want - amp) * (want > amp ? 0.45 : 0.08);
+      phase += dt * (5 + amp * 14);
+      // fade the old trace instead of clearing: phosphor afterglow
+      ctx.globalCompositeOperation = "source-over";
+      ctx.fillStyle = "rgba(10, 8, 4, 0.32)";
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = "rgba(255, 179, 64, 0.10)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let k = 0; k <= 8; k++) (ctx.moveTo((W * k) / 8, 0), ctx.lineTo((W * k) / 8, H));
+      ctx.moveTo(0, H / 2);
+      ctx.lineTo(W, H / 2);
+      ctx.stroke();
+      const a = 1.2 + amp * (H / 2 - 3);
+      ctx.beginPath();
+      for (let x = 0; x <= W; x += 2) {
+        const u = x / W;
+        const env = Math.sin(Math.PI * u); // pinned at both ends
+        const y = H / 2 + env * a * (0.62 * Math.sin(u * 19 + phase) + 0.28 * Math.sin(u * 41 - phase * 1.7) + 0.1 * Math.sin(u * 83 + phase * 2.9));
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = "#ffb340";
+      ctx.lineWidth = 1.6;
+      ctx.shadowColor = "#ff9d1a";
+      ctx.shadowBlur = 6 + amp * 10;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      const lit = Math.round(amp * SEG);
+      if (lit >= peak) (peak = lit, peakAt = now);
+      else if (now - peakAt > 700) peak = Math.max(lit, peak - 1), (peakAt = now - 600);
+      if (lit !== lastLit || peak !== lastPeak) {
+        lastLit = lit;
+        lastPeak = peak;
+        setMeter({ lit, peak });
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, []);
+  const status = heard ? "HEARING YOU" : greeting ? "READY" : "LISTENING";
+  const sub = hold ? "let go to send" : heard ? "pause to send" : greeting ? "ask, or circle a thing" : "anything else? ask";
+  return (
+    <div className="retro">
+      <div className="retro-left">
+        <div className="retro-top">
+          <span className="rec">
+            <i />
+            REC
+          </span>
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.b key={status} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: 0.16 }}>
+              {status}
+            </motion.b>
+          </AnimatePresence>
+        </div>
+        <small>{sub}</small>
+      </div>
+      <div className="crt">
+        <canvas ref={scope} />
+      </div>
+      <div className="vu" aria-hidden>
+        {Array.from({ length: 12 }, (_, k) => (
+          <i key={k} className={`${k < meter.lit ? "on" : ""} ${k === meter.peak - 1 ? "peak" : ""} ${k >= 10 ? "hot" : k >= 7 ? "warm" : ""}`} />
+        ))}
       </div>
     </div>
   );
