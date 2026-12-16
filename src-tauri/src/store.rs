@@ -190,6 +190,9 @@ pub struct Routing {
     pub utility: String,
     /// "Visualize" lessons: planning a rich 3D scene is where a stronger model pays off.
     pub visualize: String,
+    /// Small talk ("hey, how's it going"): a small fast model with a short
+    /// prompt. It hands anything that needs teaching to the lesson models.
+    pub chat: String,
 }
 impl Default for Routing {
     fn default() -> Self {
@@ -200,6 +203,7 @@ impl Default for Routing {
             expert: "sonnet".into(),
             utility: "haiku".into(),
             visualize: "sonnet".into(),
+            chat: "or-nano".into(),
         }
     }
 }

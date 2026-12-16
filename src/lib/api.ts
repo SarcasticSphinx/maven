@@ -93,7 +93,7 @@ export type Settings = {
   monthly_cap: number;
   notes_dir: string;
   denylist: string[];
-  routing: { quick: string; question: string; deeper: string; expert: string; utility: string; visualize: string };
+  routing: { quick: string; question: string; deeper: string; expert: string; utility: string; visualize: string; chat: string };
   annotations: boolean;
   theme: "auto" | "dark" | "light";
   gemini_free_tier: boolean;

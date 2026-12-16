@@ -798,6 +798,32 @@ async fn hide_lasso(app: &AppHandle) {
 /// app you were in is read as context, and its window is OCR'd so the answer
 /// can point at things on your screen when that helps.
 async fn ask_flow(app: &AppHandle, said: String, front: Value) {
+    // Small talk skips the screen reading and the teaching prompt: a small fast
+    // model answers, and hands it back here (read_context, then a lesson) if
+    // it needs teaching after all.
+    if visualize_request(&said).is_none() && harness::lane(&said) != harness::Lane::Teach {
+        let _ = app.emit_to(
+            "board",
+            "board:open",
+            json!({"phase": "context", "selection": "", "app": front["name"], "method": "voice", "question": said}),
+        );
+        start_lesson_inner(app, LessonArgs { mode: "chat".into(), focus: Some(said), front: Some(front), ..Default::default() });
+        return;
+    }
+    let selection = read_context(app, &front).await;
+    let _ = app.emit_to(
+        "board",
+        "board:open",
+        json!({"phase": "context", "selection": selection, "app": front["name"], "method": "voice", "question": said}),
+    );
+    let mode = if visualize_request(&said).is_some() { "visualize" } else { "ask" };
+    start_lesson_inner(app, LessonArgs { mode: mode.into(), focus: Some(said), ..Default::default() });
+}
+
+/// Read the app they were in for a spoken question: its text becomes the
+/// lesson's session, and its window is OCR'd in the background so the answer
+/// can point at things on screen. Returns the selected text.
+pub(crate) async fn read_context(app: &AppHandle, front: &Value) -> String {
     let state = app.state::<AppState>();
     let native = state.native();
     let pid = front["pid"].as_i64().unwrap_or(0);
@@ -825,13 +851,7 @@ async fn ask_flow(app: &AppHandle, said: String, front: Value) {
             }
         });
     }
-    let _ = app.emit_to(
-        "board",
-        "board:open",
-        json!({"phase": "context", "selection": selection, "app": front["name"], "method": "voice", "question": said}),
-    );
-    let mode = if visualize_request(&said).is_some() { "visualize" } else { "ask" };
-    start_lesson_inner(app, LessonArgs { mode: mode.into(), focus: Some(said), ..Default::default() });
+    selection
 }
 
 #[derive(serde::Deserialize)]
@@ -1879,6 +1899,11 @@ pub fn run() {
     if let Some(i) = args.iter().position(|a| a == "--live-test") {
         let out = args.get(i + 1).cloned().unwrap_or_else(|| store::path("logs/live-test.json").to_string_lossy().into_owned());
         std::process::exit(selftest::run(&out));
+    }
+    // `Maven --chat-test [report.json]`: how fast small talk is answered.
+    if let Some(i) = args.iter().position(|a| a == "--chat-test") {
+        let out = args.get(i + 1).cloned().unwrap_or_else(|| store::path("logs/chat-test.json").to_string_lossy().into_owned());
+        std::process::exit(selftest::chat_run(&out));
     }
     // `Maven --eval <questions.json> [out-dir]`: the lesson eval (see evals.rs).
     if let Some(i) = args.iter().position(|a| a == "--eval") {

@@ -322,6 +322,7 @@ function Models({ s, save }: { s: Settings; save: (s: Settings) => void }) {
     ["expert", "Expert", "Strongest model, for when Deeper isn't enough"],
     ["visualize", "Visualize", "3D scenes and rich pictures. A stronger model here costs about 6 cents each; it falls back to Quick's model after 60% of the monthly cap"],
     ["utility", "Utility", "Summaries, Keep tags, interview drafting"],
+    ["chat", "Small talk", "Greetings and chit-chat, with a short prompt and no screen reading. Pick a small fast model; anything that needs teaching is handed to the lesson model"],
   ];
   return (
     <motion.section variants={rise}>

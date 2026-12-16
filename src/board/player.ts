@@ -166,7 +166,8 @@ export class Player {
       this.applied.add(i);
       this.hooks.apply(i, this.steps[i]);
     }
-    this.hooks.caption(this.steps[i].say ?? "");
+    // A silent step (the drawing of a step whose words are already playing) keeps the caption.
+    if (this.steps[i].say?.trim() || i === 0) this.hooks.caption(this.steps[i].say ?? "");
     // Following silent steps ride along with this one.
     let j = i + 1;
     while (j < this.steps.length && !this.steps[j].say?.trim()) {
