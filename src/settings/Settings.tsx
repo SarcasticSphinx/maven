@@ -368,12 +368,14 @@ function VoiceTab({ s, save }: { s: Settings; save: (s: Settings) => void }) {
     return voices.filter((v) => v.lang.startsWith("en")).sort((a, b) => rank(a.quality) - rank(b.quality) || a.name.localeCompare(b.name));
   }, [voices]);
   const hasNatural = english.some((v) => v.quality === "natural");
+  const hasVoxi = english.some((v) => v.id === "kokoro:voxi");
   const hasGood = english.some((v) => v.quality !== "default");
   const preview = () =>
     void api.native("speak", {
       uid: "preview",
       text: "Here, a race condition means two requests arrive at almost the same moment, and both get through.",
       rate: s.speed,
+      tone: "friendly",
       voice: s.voice || undefined,
     });
   return (
@@ -381,14 +383,16 @@ function VoiceTab({ s, save }: { s: Settings; save: (s: Settings) => void }) {
       <h1>Voice</h1>
       <p className="lead">
         {hasNatural
-          ? "Natural voices run on your Mac's GPU (Kokoro): human-sounding, free, private, no network."
+          ? hasVoxi
+            ? "Natural voices run on your Mac's GPU (Kokoro): human-sounding, free, private, no network. Voxi changes its mood with each line: curious, excited, calm."
+            : "Natural voices run on your Mac's GPU (Kokoro): human-sounding, free, private, no network."
           : "Lessons are spoken on your Mac with the built-in speech engine: free, private, and no network delay."}
       </p>
       <motion.div variants={rise} className="field">
         <label>Voice</label>
         <div className="row">
           <select value={s.voice} onChange={(e) => save({ ...s, voice: e.target.value })}>
-            <option value="">{hasNatural ? "Automatic (Natural · Heart)" : "Automatic (best installed English voice)"}</option>
+            <option value="">{hasNatural ? `Automatic (Natural · ${hasVoxi ? "Voxi" : "Heart"})` : "Automatic (best installed English voice)"}</option>
             {english.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.quality === "natural" ? `Natural · ${v.name} · ${v.lang}` : `${v.name} · ${v.lang}${v.quality !== "default" ? ` · ${v.quality}` : ""}`}

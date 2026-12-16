@@ -22,6 +22,8 @@ use tokio::sync::mpsc;
 
 pub const PREFIX: &str = "kokoro:";
 pub const DEFAULT_VOICE: &str = "af_heart";
+/// Voxi: one British voice whose mood follows each line's tone (see maven_tts.py).
+pub const VOXI: &str = "voxi";
 pub const VOICES: &[(&str, &str, &str)] = &[
     ("af_heart", "Heart — warm, clear (recommended)", "en-US"),
     ("af_bella", "Bella — bright", "en-US"),
@@ -48,6 +50,20 @@ pub fn available() -> bool {
     let mlx = dirs::home_dir().map(|h| h.join(".cache/huggingface/hub/models--mlx-community--Kokoro-82M-bf16").exists()).unwrap_or(false);
     let onnx = d.join("kokoro-v1.0.onnx").exists() && d.join("voices-v1.0.bin").exists();
     python().exists() && d.join("maven_tts.py").exists() && (mlx || onnx)
+}
+
+/// Voxi's emotion voices, converted by `maven_tts.py --install-voxi` (scripts/install-voice.sh).
+pub fn voxi_available() -> bool {
+    let d = dir().join("voxi");
+    d.join("kokoro-v1_0.safetensors").exists() && d.join("voices/bf_neutral.safetensors").exists()
+}
+
+fn default_voice() -> &'static str {
+    if voxi_available() {
+        VOXI
+    } else {
+        DEFAULT_VOICE
+    }
 }
 
 /// Split a step into sentences so the first one can start playing while the
@@ -82,18 +98,19 @@ pub fn resolve(voice: &str) -> Option<String> {
         return None;
     }
     if let Some(v) = voice.strip_prefix(PREFIX) {
-        return Some(if v.is_empty() { DEFAULT_VOICE.into() } else { v.into() });
+        return Some(if v.is_empty() { default_voice().into() } else { v.into() });
     }
-    // "Automatic" prefers the natural voice once it is installed.
-    voice.is_empty().then(|| DEFAULT_VOICE.into())
+    // "Automatic" prefers the natural voice once it is installed (Voxi when it is there).
+    voice.is_empty().then(|| default_voice().into())
 }
 
 pub fn voice_list() -> Vec<Value> {
     if !available() {
         return vec![];
     }
-    VOICES
-        .iter()
+    let voxi = voxi_available().then_some((VOXI, "Voxi — expressive, follows the lesson's mood", "en-GB"));
+    voxi.into_iter()
+        .chain(VOICES.iter().copied())
         .map(|(id, name, lang)| json!({"id": format!("{PREFIX}{id}"), "name": name, "lang": lang, "quality": "natural"}))
         .collect()
 }
@@ -104,6 +121,8 @@ struct Job {
     text: String,
     voice: String,
     speed: f64,
+    /// The lesson's tone for this line ("curious", "calm", ...): Voxi speaks in that mood.
+    tone: String,
 }
 
 static GEN: AtomicU64 = AtomicU64::new(0);
@@ -122,13 +141,13 @@ pub fn cancel() {
     GEN.fetch_add(1, Ordering::SeqCst);
 }
 
-pub fn speak(native: &Arc<Native>, uid: String, text: String, voice: String, speed: f64) {
-    let _ = sender(native).send(Job { gen: GEN.load(Ordering::SeqCst), uid, text, voice, speed });
+pub fn speak(native: &Arc<Native>, uid: String, text: String, voice: String, speed: f64, tone: String) {
+    let _ = sender(native).send(Job { gen: GEN.load(Ordering::SeqCst), uid, text, voice, speed, tone });
 }
 
 /// Load the model in the background so the first lesson doesn't wait for it.
 pub fn warm(native: &Arc<Native>) {
-    let _ = sender(native).send(Job { gen: GEN.load(Ordering::SeqCst), uid: String::new(), text: String::new(), voice: String::new(), speed: 1.0 });
+    let _ = sender(native).send(Job { gen: GEN.load(Ordering::SeqCst), uid: String::new(), text: String::new(), voice: String::new(), speed: 1.0, tone: String::new() });
 }
 
 struct Proc {
@@ -166,8 +185,8 @@ impl Proc {
         }
     }
 
-    async fn synth(&mut self, id: u64, job: &Job, out: &PathBuf) -> Result<()> {
-        let req = json!({"id": id, "text": job.text, "voice": job.voice, "speed": job.speed, "out": out});
+    async fn synth(&mut self, id: u64, job: &Job, first: bool, out: &PathBuf) -> Result<()> {
+        let req = json!({"id": id, "text": job.text, "voice": job.voice, "speed": job.speed, "tone": job.tone, "first": first, "out": out});
         self.stdin.write_all(format!("{req}\n").as_bytes()).await?;
         self.stdin.flush().await?;
         let reply = tokio::time::timeout(Duration::from_secs(30), async {
@@ -225,8 +244,8 @@ async fn worker(native: Arc<Native>, mut rx: mpsc::UnboundedReceiver<Job>) {
             }
             n += 1;
             let out = tmp.join(format!("part-{}.wav", n % 64));
-            let piece = Job { gen: job.gen, uid: job.uid.clone(), text: text.clone(), voice: job.voice.clone(), speed: job.speed };
-            match proc.as_mut().unwrap().synth(n, &piece, &out).await {
+            let piece = Job { gen: job.gen, uid: job.uid.clone(), text: text.clone(), voice: job.voice.clone(), speed: job.speed, tone: job.tone.clone() };
+            match proc.as_mut().unwrap().synth(n, &piece, i == 0, &out).await {
                 Ok(()) => {
                     if job.gen == GEN.load(Ordering::SeqCst) {
                         let msg = json!({"uid": job.uid, "path": out, "first": i == 0, "last": i == last});

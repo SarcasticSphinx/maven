@@ -154,9 +154,10 @@ export class Player {
     const step = this.steps[i];
     const text = pronounce(step.say ?? "", this.dict);
     // The lesson directs delivery: livelier for excitement, slower and weightier
-    // for warnings and key points, on top of your speed setting.
+    // for warnings and key points, on top of your speed setting. The natural
+    // Voxi voice also takes the tone itself and speaks in that mood.
     const rate = this.speed * toneRate(step.tone);
-    void api.native("speak", { uid: this.uid(i), text, rate, voice: this.voice || undefined });
+    void api.native("speak", { uid: this.uid(i), text, rate, tone: step.tone, voice: this.voice || undefined });
   }
 
   private start(i: number) {

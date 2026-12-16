@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs MAVEN's natural voice (Kokoro-82M) into ~/Maven/voice.
 # Apple Silicon: runs on the GPU through MLX. The ONNX CPU model is the fallback.
-# Needs uv (brew install uv). About 700 MB on disk.
+# Needs uv (brew install uv). About 1 GB on disk with Voxi's emotion voices.
 set -e
 VOICE="$HOME/Maven/voice"
 mkdir -p "$VOICE"
@@ -24,4 +24,9 @@ try: spacy.load('en_core_web_sm')
 except OSError: spacy.cli.download('en_core_web_sm')
 print('natural voice installed')
 "
+
+# Voxi: Kokoro fine-tuned with eight emotion voices (Apache-2.0), so Maven's mood
+# follows each line of the lesson. About 330 MB, converted to MLX in ./voxi.
+VIRTUAL_ENV="$VOICE/.venv" uv pip install -q torch
+.venv/bin/python -I maven_tts.py --install-voxi
 echo "Done. Restart MAVEN (menu bar → Quit, then open it again) and pick a Natural voice in Settings → Voice."

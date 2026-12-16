@@ -718,7 +718,7 @@ async fn greet(app: &AppHandle, gen: u64) {
         (s.voice.clone(), s.speed)
     };
     if let Some(v) = tts::resolve(&voice) {
-        tts::speak(&state.native(), uid.clone(), text, v, rate);
+        tts::speak(&state.native(), uid.clone(), text, v, rate, "friendly".into());
     } else {
         let voice = if voice.is_empty() || voice.starts_with(tts::PREFIX) { Value::Null } else { json!(voice) };
         if state.native().call("speak", json!({"uid": uid, "text": text, "rate": rate, "voice": voice}), 5000).await.is_err() {
@@ -1265,7 +1265,8 @@ async fn native_call(state: tauri::State<'_, AppState>, cmd: String, mut args: V
                 let uid = args["uid"].as_str().unwrap_or("").to_string();
                 let text = args["text"].as_str().unwrap_or("").to_string();
                 let rate = args["rate"].as_f64().unwrap_or(1.0);
-                tts::speak(&state.native(), uid, text, v, rate);
+                let tone = args["tone"].as_str().unwrap_or("").to_string();
+                tts::speak(&state.native(), uid, text, v, rate, tone);
                 return Ok(json!(true));
             }
             if voice.starts_with(tts::PREFIX) {
