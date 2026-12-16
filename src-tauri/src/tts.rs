@@ -41,8 +41,13 @@ pub const VOICES: &[(&str, &str, &str)] = &[
 pub fn dir() -> PathBuf {
     store::root().join("voice")
 }
+/// The voice's own Python (a uv venv made by scripts/install-voice.sh or .ps1).
 fn python() -> PathBuf {
-    dir().join(".venv/bin/python")
+    if cfg!(windows) {
+        dir().join(".venv").join("Scripts").join("python.exe")
+    } else {
+        dir().join(".venv/bin/python")
+    }
 }
 
 pub fn available() -> bool {
@@ -158,7 +163,10 @@ struct Proc {
 
 impl Proc {
     async fn start() -> Result<Self> {
-        let mut child = Command::new(python())
+        let mut cmd = Command::new(python());
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashing up
+        let mut child = cmd
             .arg(dir().join("maven_tts.py"))
             .current_dir(dir())
             .stdin(Stdio::piped())
