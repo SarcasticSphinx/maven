@@ -37,7 +37,7 @@ const loadObjects = () =>
 import { Interview } from "./Interview";
 import { useDictation } from "../lib/dictation";
 import { Player, toneRate } from "./player";
-import { Recorder, type LessonPage, type Source } from "../notes/record";
+import { Recorder, type LessonPage, type Picture, type Source } from "../notes/record";
 import { BoardHeading } from "./BoardHeading";
 
 type Entry = { kind: "say" | "q"; text: string };
@@ -419,6 +419,7 @@ export function Board() {
       }),
       // Web pages a searched answer used: they go on the lesson's page.
       on<{ id: string; sources?: Source[] }>("lesson:sources", (p) => recorder.sources(p.sources ?? [])),
+      on<Partial<Picture>>("lesson:picture", (p) => recorder.picture(p)),
       on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number; clarify?: Clarify | null; aside?: boolean; about?: string | null; sources?: Source[] }>("lesson:done", (p) => {
         if (p.sources?.length) recorder.sources(p.sources);
         if (p.aside) {

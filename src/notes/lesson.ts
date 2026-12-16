@@ -58,6 +58,7 @@ export function layout(page: LessonPage): Layout {
   const sections: Section[] = [];
   const steps: PageStep[] = [];
   let g = 0;
+  const pictures = new Map((page.pictures ?? []).map((pic) => [pic.query, pic]));
   page.parts.forEach((part, pi) => {
     // An answer to a question was drawn on its own board, titled with its topic.
     const home = part.kind === "aside" ? `aside-${pi}` : "main";
@@ -108,6 +109,9 @@ export function layout(page: LessonPage): Layout {
         else b.adds.push({ g, items: [it] });
         if (!touched.includes(where)) touched.push(where);
         if (INLINE.has(it.type) && !inline.some((x) => x.id && x.id === it.id && it.type !== "derive")) inline.push(it);
+        // A real picture the board looked up while teaching is kept with the page and shown in the text too.
+        const pic = it.type === "image" ? pictures.get(String((it as { query?: unknown }).query ?? "")) : undefined;
+        if (pic) inline.push({ ...it, picture: pic } as BoardItem);
       }
       // A clear, a new panel or a new heading starts a new section of the text.
       const cleared = (step.board ?? []).some((b) => b?.type === "clear");

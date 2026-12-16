@@ -52,7 +52,9 @@ const derivative = {
 const tcp = {
   maven: "lesson", v: 1, id: "L-tcp", title: "How TCP opens a connection", domain: "networks", level: "intermediate",
   created: now - 3 * 24 * H, updated: now - 3 * 24 * H, source: { app: "Chrome", doc: "RFC 9293" }, sources: [],
+  pictures: [{ query: "network cables", image: "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='480' height='240'><rect width='480' height='240' fill='%23dfe8f2'/><circle cx='120' cy='120' r='60' fill='%233b7dd8'/><rect x='300' y='60' width='120' height='120' fill='%232f9e6e'/></svg>", url: "https://commons.wikimedia.org/wiki/File:Network_switch.jpg", title: "Network switch", caption: "Ethernet cables in a switch", credit: "Wikimedia Commons, CC BY-SA" }],
   parts: [{ kind: "lesson", steps: [
+    { say: "These messages travel between two real machines over cables like these.", board: [{ type: "image", id: "pic", query: "network cables", text: "Ethernet cables in a switch" }] },
     { say: "Before any data moves, the two sides agree on starting sequence numbers. That's the three-way handshake.", board: [{ type: "sequence", id: "s", text: "the handshake", actors: ["client", "server"], steps: [{ from: "client", to: "server", text: "SYN seq=100" }] }] },
     { say: "The server answers with its own number and acknowledges the client's.", board: [{ type: "sequence", id: "s", actors: ["client", "server"], steps: [{ from: "client", to: "server", text: "SYN seq=100" }, { from: "server", to: "client", text: "SYN-ACK seq=300 ack=101" }] }] },
     { say: "And the client confirms. Now both know where the other starts counting.", tone: "recap", board: [{ type: "sequence", id: "s", actors: ["client", "server"], steps: [{ from: "client", to: "server", text: "SYN seq=100" }, { from: "server", to: "client", text: "SYN-ACK seq=300 ack=101" }, { from: "client", to: "server", text: "ACK ack=301" }] }] },

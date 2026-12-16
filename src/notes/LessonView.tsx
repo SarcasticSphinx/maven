@@ -35,7 +35,7 @@ import { backlinks, when } from "./data";
 import { InkLayer, InkTools, PEN_COLORS, type Tool } from "./Ink";
 import { boardAt, boardFor, keyTerms, layout, readMinutes, titleAt, type Layout, type PageStep } from "./lesson";
 import { MdDoc } from "./Markdown";
-import type { Ink, LessonPage } from "./record";
+import type { Ink, LessonPage, Picture } from "./record";
 
 type Props = {
   entry: NotePage;
@@ -428,6 +428,25 @@ function Tex({ src, display }: { src: string; display?: boolean }) {
 
 function Inline({ it }: { it: BoardItem }) {
   const x = it as BoardItem & { lines?: { latex?: string; text?: string; why?: string; box?: boolean }[] };
+  const pic = (it as { picture?: Picture }).picture;
+  if (pic) {
+    const cap = pic.caption || it.text;
+    return (
+      <figure className="lv-pic">
+        <img src={pic.image} alt={cap || pic.title || pic.query} loading="lazy" />
+        {(cap || pic.credit || pic.url) && (
+          <figcaption>
+            {cap && <span>{cap}</span>}
+            {(pic.credit || pic.url) && (
+              <button className="lv-pic-src" onClick={() => pic.url && api.openUrl(pic.url)} disabled={!pic.url}>
+                {pic.credit || pic.title || "Source"}
+              </button>
+            )}
+          </figcaption>
+        )}
+      </figure>
+    );
+  }
   if (it.type === "formula") {
     const src = it.latex ?? it.text ?? "";
     return src ? (

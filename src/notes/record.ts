@@ -42,7 +42,12 @@ export type LessonPage = {
   /** Pen marks made on the page in the library. */
   ink?: Ink[];
   tags?: string[];
+  /** Real pictures the board looked up for "image" items, kept so the page needn't look them up again. */
+  pictures?: Picture[];
 };
+
+/** A picture an "image" board item resolved to (Wikipedia/Commons): the item's query, the picture and its credit. */
+export type Picture = { query: string; image: string; url?: string; title?: string; caption?: string; credit?: string };
 
 /** A step as it goes on the page: what was said and drawn (screen marks only point at their old screen). */
 export function pageStep(step: Step): Step {
@@ -134,6 +139,16 @@ export class Recorder {
       if (!s || typeof s.url !== "string" || !/^https?:\/\//.test(s.url)) continue;
       if (!p.sources.some((o) => o.url === s.url)) p.sources.push({ url: s.url, title: s.title?.trim() || undefined });
     }
+    this.dirty = true;
+  }
+
+  /** The board found a real picture for an "image" item: keep it on the page and on the items that asked for it. */
+  picture(pic: Partial<Picture> | null | undefined) {
+    const p = this.page;
+    if (!p || !pic || typeof pic.query !== "string" || typeof pic.image !== "string" || !/^https?:\/\//.test(pic.image)) return;
+    const keep: Picture = { query: pic.query, image: pic.image };
+    for (const k of ["url", "title", "caption", "credit"] as const) if (typeof pic[k] === "string" && pic[k]) keep[k] = pic[k];
+    p.pictures = [...(p.pictures ?? []).filter((o) => o.query !== keep.query), keep];
     this.dirty = true;
   }
 
