@@ -663,6 +663,10 @@ pub async fn run_lesson(app: AppHandle, id: String, args: LessonArgs) {
                 v["retry"] = retry.clone();
                 v
             });
+            // The pages a searched answer used (also on lesson:done), for the board and saved revision pages.
+            if !usage.sources.is_empty() {
+                let _ = app.emit("lesson:sources", json!({"id": id, "aside": aside, "sources": usage.sources}));
+            }
             let _ = app.emit(
                 "lesson:done",
                 json!({"id": id, "aside": aside, "cost": c, "ttft_ms": ttft, "total_ms": total, "usage": usage,
