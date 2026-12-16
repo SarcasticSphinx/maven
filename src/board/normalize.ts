@@ -50,7 +50,10 @@ const ALIASES: Record<string, string> = {
   grid: "table",
   matrix_table: "table",
   emoji: "icon",
-  image: "icon",
+  photo: "image",
+  picture: "image",
+  photograph: "image",
+  img: "image",
   "3d": "scene",
   scene3d: "scene",
   panel: "frame",
@@ -124,6 +127,15 @@ export function normalizeItem(raw: unknown, known: Set<string>): BoardItem | nul
     if (it.text === tex) delete it.text;
   }
   if (type === "code" && !str(it.text) && str(it.code)) it.text = str(it.code);
+  if (type === "image") {
+    // What to look for; an "image" that only names an icon is that icon.
+    const q = str(it.query) ?? str(it.search) ?? str(it.subject) ?? str(it.of) ?? str(it.alt);
+    if (q) it.query = q;
+    else if (str(it.icon)) type = it.type = "icon";
+    else if (str(it.text)) it.query = str(it.text);
+    else return null;
+    if (type === "icon" && !known.has("icon")) return null;
+  }
   if (type === "arrow") {
     it.from = str(it.from) ?? str(it.source) ?? str(it.start);
     it.to = str(it.to) ?? str(it.target_id) ?? str(it.end) ?? (typeof it.target === "string" && !it.targets ? it.target : undefined);

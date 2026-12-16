@@ -12,6 +12,7 @@ mod llm;
 mod selftest;
 mod evals;
 mod native;
+mod pictures;
 mod store;
 mod tts;
 
@@ -1540,6 +1541,7 @@ async fn test_key(state: tauri::State<'_, AppState>, provider: String) -> Result
         system: vec![llm::part("Reply with the single word: ready", false)],
         messages: vec![llm::Msg { role: "user", parts: vec![llm::part("Ping", false)] }],
         max_tokens: 16,
+        web: false,
     };
     let t0 = Instant::now();
     let mut reply = String::new();
@@ -1655,6 +1657,7 @@ async fn benchmark(state: tauri::State<'_, AppState>) -> Result<Vec<Value>, Stri
                 system: vec![llm::part("You are a tutor. Reply with one short spoken sentence.", false)],
                 messages: vec![llm::Msg { role: "user", parts: vec![llm::part("Explain what a TCP handshake is.", false)] }],
                 max_tokens: 60,
+                web: false,
             };
             match llm::stream(&cfg, model, &api_key, &req, |_| {
                 if first.is_none() {
@@ -1736,6 +1739,12 @@ fn open_url(url: String) {
     if url.starts_with("https://") || url.starts_with("x-apple.systempreferences:") {
         let _ = std::process::Command::new("open").arg(url).spawn();
     }
+}
+
+/// A real picture (Wikipedia / Wikimedia Commons) for a board "image" item.
+#[tauri::command]
+async fn find_picture(query: String) -> Option<pictures::Picture> {
+    pictures::find(&query).await
 }
 
 #[tauri::command]
@@ -1946,7 +1955,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_lesson, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheet_label, lesson_live, close_sheets, set_wires, hide_main_board, native_call, annotate,
             clear_annotations, keep, get_settings, save_settings, get_models, key_status, set_key,
-            spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url,
+            spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url, find_picture,
             open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,
             learning_check, propose_line, append_profile_line, start_interview, test_key,
             grow_board, island_panel, island_closed, island_collapse, island_info, orb_sound, lasso_done, lasso_cancel, lasso_log

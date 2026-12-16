@@ -234,6 +234,8 @@ pub struct Settings {
     pub barge_in: bool,
     /// Colour of your pointer while circling with Ctrl+Option (CSS colour).
     pub cursor_color: String,
+    /// Lessons may search the web when a question needs fresh or checkable facts.
+    pub web_search: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -263,6 +265,7 @@ impl Default for Settings {
             voice_input: true,
             barge_in: true,
             cursor_color: "#F24822".into(),
+            web_search: true,
         }
     }
 }
@@ -328,6 +331,28 @@ pub struct ModelsConfig {
     pub providers: BTreeMap<String, ProviderDef>,
     pub models: BTreeMap<String, ModelDef>,
     pub max_tokens: BTreeMap<String, u32>,
+    /// How a lesson looks things up on the web when it needs to.
+    #[serde(default)]
+    pub web_search: WebSearch,
+}
+
+/// OpenRouter web search for lessons. Exa with 3 short results keeps a
+/// searched answer around 1-2 cents ($0.007 per search plus the results read
+/// as input); lessons that don't search cost nothing extra.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct WebSearch {
+    pub engine: String,
+    pub max_results: u32,
+    /// Across all searches in one answer.
+    pub max_total_results: u32,
+    /// "low" | "medium" | "high": how much of each page the model reads.
+    pub context: String,
+}
+impl Default for WebSearch {
+    fn default() -> Self {
+        Self { engine: "exa".into(), max_results: 3, max_total_results: 6, context: "low".into() }
+    }
 }
 
 fn default_models() -> ModelsConfig {

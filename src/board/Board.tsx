@@ -15,6 +15,7 @@ import {
   VolumeX,
   X,
   Check,
+  Globe,
 } from "lucide-react";
 import { AnimatePresence, motion, useAnimate, type Transition } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -38,6 +39,14 @@ import { useDictation } from "../lib/dictation";
 import { Player, toneRate } from "./player";
 
 type Entry = { kind: "say" | "q"; text: string };
+type Source = { url: string; title: string };
+const host = (url: string) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+};
 type Crumb = { term: string; selection: string; items: BoardItem[]; transcript: Entry[]; script: string[] };
 type Phase = "idle" | "capturing" | "context" | "lesson" | "empty" | "error" | "interview";
 type Status = { model?: string; cost?: number; ttft?: number | null; spend?: number; cap?: number; note?: string | null; source?: string; title?: string };
@@ -126,6 +135,9 @@ export function Board() {
   const [notice, setNotice] = useState<string | null>(null);
   // Maven asked what you meant before teaching: the question waits for your answer.
   const [clarify, setClarifyState] = useState<Clarify | null>(null);
+  /** Web pages the lesson's answer drew on (when it searched). */
+  const [sources, setSources] = useState<Source[]>([]);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
   const clarifyRef = useRef<Clarify | null>(null);
   const setClarify = (c: Clarify | null) => {
     clarifyRef.current = c;
@@ -340,12 +352,21 @@ export function Board() {
           script.current = [];
         }
         player.reset();
+        if (p.mode !== "question") {
+          setSources([]);
+          setSourcesOpen(false);
+        }
         setClarify(null);
         setEnded(false);
         setError(null);
         setLoading(true);
         setPhase("lesson");
         setStatus((s) => ({ ...s, model: p.model, note: p.note, source: p.source, title: p.title }));
+      }),
+      // A real picture landed on a board: its page joins the lesson's sources.
+      on<{ url: string; title: string }>("lesson:picture", (p) => {
+        if (!p?.url) return;
+        setSources((had) => (had.some((h) => h.url === p.url) ? had : [...had, { url: p.url, title: p.title }].slice(0, 10)));
       }),
       on<{ id: string; title: string; aside?: boolean }>("lesson:title", (p) => {
         if (!p.aside || !p.title) return;
@@ -375,7 +396,11 @@ export function Board() {
         script.current.push(JSON.stringify(p.step));
         player.push(p.step);
       }),
-      on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number; clarify?: Clarify | null; aside?: boolean; about?: string | null }>("lesson:done", (p) => {
+      on<{ id: string; error?: string; cost?: number; ttft_ms?: number; spend?: number; cap?: number; clarify?: Clarify | null; aside?: boolean; about?: string | null; sources?: Source[] }>("lesson:done", (p) => {
+        // Pages a searched answer used, kept with the lesson (an answer beside it adds its own).
+        const found = p.sources ?? [];
+        if (found.length && (p.aside ? p.id === asideId.current : p.id === lessonId.current))
+          setSources((had) => [...had, ...found.filter((f) => !had.some((h) => h.url === f.url))].slice(0, 8));
         if (p.aside) {
           if (p.id !== asideId.current) return;
           asidePending.current = false;
@@ -1652,6 +1677,26 @@ export function Board() {
       <div className="board" ref={boardEl}>
         <Canvas ref={canvas} onGrow={(w, h) => void api.growBoard(w, h).catch(() => {})} onAsk={(it, at) => latest.current.openPart(it, at)} />
         {mainNo != null && <div className="board-no">{mainNo}</div>}
+        <AnimatePresence>
+          {sources.length > 0 && !stealth && (
+            <motion.div key="sources" className={`sources${sourcesOpen ? " open" : ""}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }} transition={SPRING}>
+              <button className="sources-pill" onClick={() => setSourcesOpen((o) => !o)} title="Web pages this answer used">
+                <Globe size={13} /> {sources.length === 1 ? "1 source" : `${sources.length} sources`}
+              </button>
+              {sourcesOpen && (
+                <div className="sources-list">
+                  {sources.map((s, k) => (
+                    <button key={s.url} className="source" onClick={() => void api.openUrl(s.url)} title={s.url}>
+                      <span className="source-no">{k + 1}</span>
+                      <span className="source-title">{s.title}</span>
+                      <span className="source-host">{host(s.url)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
         <AnimatePresence>
           {offerKeep && !stealth && (
             <motion.button

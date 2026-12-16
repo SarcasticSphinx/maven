@@ -15,7 +15,8 @@
 import { toPng } from "html-to-image";
 import katex from "katex";
 import { Component, forwardRef, type ReactNode, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { BoardItem } from "../lib/api";
+import { emit } from "@tauri-apps/api/event";
+import { api, type BoardItem, type Picture } from "../lib/api";
 import { Pen, boardFontsReady, drawGroup, drawShape, fadeIn, finishAll, holdDrawing, makeTip, pillLabel, pillWidth, popAt, popIn, reveal, revealIn, stroke, typeHtml } from "./pen";
 import { CYCLE, FILLS, INK, PAPER, PATTERN_DEFS, RULE, SHAPE_PADDING, STROKES, fillStyleOf, isShape, outlineKind, roundRect, shapeArt, type Shape } from "./shapes";
 import { findIcon } from "./icons";
@@ -31,7 +32,7 @@ import { normalizeItem } from "./normalize";
 import { describeWidget, mergeWidget, Sliders, slidersOf, useParams, WIDGET_TYPES, WidgetNode } from "./widgets/Widgets";
 import { describeStructure, type StructSpec } from "./widgets/structure";
 
-const NODE_TYPES = new Set(["write", "formula", "box", "graph", "table", "icon", "code", "sequence", "model3d", "scene", ...WIDGET_TYPES]);
+const NODE_TYPES = new Set(["write", "formula", "box", "graph", "table", "icon", "code", "sequence", "model3d", "scene", "image", ...WIDGET_TYPES]);
 /** The steps a scene has received so far (each step is the item as the lesson sent it). */
 const sceneSteps = (it: BoardItem): SceneIn[] => (Array.isArray(it.history) && it.history.length ? (it.history as SceneIn[]) : [it as unknown as SceneIn]);
 // Panels: a board can hold several "whiteboards" side by side, joined by wires.
@@ -288,6 +289,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
           if (i.type === "model3d") return `${i.id}: 3D model "${i.text ?? ""}" (${(i.objects ?? []).map((o) => o.label ?? o.shape).join(", ")})`;
           if (i.type === "scene") return `${i.id}: ${describeScene(modelFrom(sceneSteps(i)))}`;
           if (i.type === "code") return `${i.id}: code ${i.lang ?? ""} "${(i.text ?? "").split("\n")[0]}…"`;
+          if (i.type === "image") return `${i.id}: picture of "${i.query ?? ""}"${i.text ? ` captioned "${i.text}"` : ""}`;
           if (i.type === "icon") return `${i.id}: icon ${i.icon ?? ""} "${i.text ?? ""}"${i.in ? ` in ${i.in}` : ""}`;
           if (i.type === "graph") return `${i.id}: ${describeGraph(i as GraphSpec)}`;
           if (i.type === "structure") return `${i.id}: ${describeStructure(i as unknown as StructSpec)}`;
@@ -733,6 +735,14 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
             if (note) revealIn(P, note, 400);
           }
           written.current.add(id); // typed in, line by line
+        } else if (it.type === "image" && !drawn.current.has(id)) {
+          // The picture's frame pops in (the photo fades in as it arrives), then its caption.
+          drawn.current.add(id);
+          written.current.add(id);
+          const instant = restored.current.has(id);
+          if (!instant) popAt(el, performance.now() + P.busyFor, 420, 0.86);
+          const cap = el.querySelector<HTMLElement>(".pic-caption");
+          if (cap) typeHtml(P, cap, instant);
         } else if (it.type === "sequence" && !drawn.current.has(id)) {
           // Actors first, then each message in order with its label.
           drawn.current.add(id);
@@ -1350,6 +1360,7 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
       </div>
     );
   }
+  if (item.type === "image") return <PictureNode item={item} refFn={refFn} />;
   if (WIDGET_TYPES.has(item.type)) return <WidgetNode item={item} refFn={refFn} onAsk={onAsk} />;
   if (item.type === "model3d") return <Model3DNode item={item} refFn={refFn} onAsk={onAsk} />;
   if (item.type === "scene") return <SceneNode item={item} refFn={refFn} onAsk={onAsk} />;
@@ -1400,6 +1411,56 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
       {BoxIco && <BoxIco className="box-icon" size={30} color={boxCol} strokeWidth={1.9} />}
       {item.text}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- real pictures
+
+/** Its frame has a fixed size, so the board lays it out before the photo arrives. */
+const PIC_W = 300;
+const PIC_H = 200;
+
+/**
+ * A real photo or diagram from Wikipedia / Wikimedia Commons, found by its
+ * "query". Click it to open the page it came from; the page is also added to
+ * the lesson's sources.
+ */
+function PictureNode({ item, refFn }: { item: BoardItem; refFn: (el: HTMLElement | null) => void }) {
+  const [pic, setPic] = useState<Picture | null | undefined>(undefined);
+  const [loaded, setLoaded] = useState(false);
+  const query = (item.query ?? item.text ?? "").trim();
+  useEffect(() => {
+    let live = true;
+    setPic(undefined);
+    setLoaded(false);
+    if (!query) {
+      setPic(null);
+      return;
+    }
+    api
+      .findPicture(query)
+      .then((p) => {
+        if (!live) return;
+        setPic(p ?? null);
+        if (p) void emit("lesson:picture", { url: p.page, title: p.title, image: p.url, query, caption: item.text ?? "" }).catch(() => {});
+      })
+      .catch(() => live && setPic(null));
+    return () => {
+      live = false;
+    };
+  }, [query]);
+  return (
+    <figure ref={refFn as (el: HTMLElement | null) => void} data-id={item.id} className={`node picture${pic ? " found" : ""}`} style={{ width: PIC_W }}>
+      <div className="pic-frame" style={{ height: PIC_H }} onClick={() => pic && void api.openUrl(pic.page)} title={pic ? `Open ${pic.title}` : undefined}>
+        {pic === undefined && <div className="pic-wait" />}
+        {pic === null && <div className="pic-none">No picture found for “{query}”</div>}
+        {pic && (
+          <img src={pic.url} alt={item.text ?? query} crossOrigin="anonymous" referrerPolicy="no-referrer" className={loaded ? "in" : ""} onLoad={() => setLoaded(true)} onError={() => setPic(null)} draggable={false} />
+        )}
+      </div>
+      {item.text && <figcaption className="pic-caption">{item.text}</figcaption>}
+      {pic && <div className="pic-credit">{pic.credit}</div>}
+    </figure>
   );
 }
 

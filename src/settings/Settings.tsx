@@ -341,6 +341,9 @@ function Models({ s, save }: { s: Settings; save: (s: Settings) => void }) {
           </select>
         </div>
       ))}
+      <Switch on={s.web_search !== false} onChange={(v) => save({ ...s, web_search: v })}>
+        Search the web when a question needs fresh facts (OpenRouter models; about 1–2¢ for an answer that searches, nothing for one that doesn't). Sources show as links under the lesson
+      </Switch>
       <Switch on={s.gemini_free_tier} onChange={(v) => save({ ...s, gemini_free_tier: v })}>
         Use the Gemini free tier as the over-budget fallback (Google uses free-tier content to improve its products)
       </Switch>
