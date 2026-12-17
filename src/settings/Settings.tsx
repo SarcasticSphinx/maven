@@ -322,6 +322,7 @@ function Models({ s, save }: { s: Settings; save: (s: Settings) => void }) {
     ["expert", "Expert", "Strongest model, for when Deeper isn't enough"],
     ["visualize", "Visualize", "3D scenes and rich pictures. A stronger model here costs about 6 cents each; it falls back to Quick's model after 60% of the monthly cap"],
     ["utility", "Utility", "Summaries, Keep tags, interview drafting"],
+    ["chat", "Small talk", "Greetings and chit-chat, with a short prompt and no screen reading. Pick a small fast model; anything that needs teaching is handed to the lesson model"],
   ];
   return (
     <motion.section variants={rise}>
@@ -341,6 +342,9 @@ function Models({ s, save }: { s: Settings; save: (s: Settings) => void }) {
           </select>
         </div>
       ))}
+      <Switch on={s.web_search !== false} onChange={(v) => save({ ...s, web_search: v })}>
+        Search the web when a question needs fresh facts (OpenRouter models; about 1–2¢ for an answer that searches, nothing for one that doesn't). Sources show as links under the lesson
+      </Switch>
       <Switch on={s.gemini_free_tier} onChange={(v) => save({ ...s, gemini_free_tier: v })}>
         Use the Gemini free tier as the over-budget fallback (Google uses free-tier content to improve its products)
       </Switch>
@@ -493,7 +497,10 @@ function General({ s, save }: { s: Settings; save: (s: Settings) => void }) {
         <button onClick={() => save({ ...s, denylist: deny.split("\n").map((x) => x.trim()).filter(Boolean) })}>Save denylist</button>
       </motion.div>
       <Switch on={s.annotations} onChange={(v) => save({ ...s, annotations: v })}>
-        Screen annotations — let Maven highlight, box and draw arrows on your screen
+        Screen marks — Maven highlights, circles, writes notes and sticks notes on your screen, and they stay on the words as you scroll
+      </Switch>
+      <Switch on={s.screen_vision ?? true} onChange={(v) => save({ ...s, screen_vision: v })}>
+        Look at pictures on screen — when a page has diagrams or charts, a small picture of it goes with your question so Maven can mark inside them
       </Switch>
       <motion.div variants={rise} className="field">
         <label>

@@ -601,19 +601,29 @@ export async function mountModel(host: HTMLDivElement, labelLayer: HTMLDivElemen
   const pop = (t: number) => (t >= 1 ? 1 : t <= 0 ? 0 : 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2)); // soft overshoot
   const tmp = new THREE.Vector3();
   // Labels that would overlap are stacked upward instead of covering each other.
-  let placed: { x: number; y: number; w: number }[] = [];
+  let placed: { x: number; y: number; w: number; h: number }[] = [];
+  // a label's real size, measured once it is on screen (moving it never changes it)
+  const sizes = new WeakMap<HTMLElement, { w: number; h: number }>();
+  const sizeOf = (el: HTMLDivElement) => {
+    let z = sizes.get(el);
+    if (!z && el.offsetWidth) sizes.set(el, (z = { w: el.offsetWidth + 6, h: el.offsetHeight + 3 }));
+    return z ?? { w: (el.textContent?.length ?? 6) * 7.4 + 22, h: 26 };
+  };
   const project = (world: T.Vector3, el: HTMLDivElement, opacity: number) => {
     tmp.copy(world).project(camera);
-    const x = ((tmp.x + 1) / 2) * W;
-    let y = ((1 - tmp.y) / 2) * H;
-    const w = (el.textContent?.length ?? 6) * 6.6 + 18;
+    const { w, h } = sizeOf(el);
+    // never cut off by the stage's edge: a label near a side slides in
+    const x = Math.min(Math.max(((tmp.x + 1) / 2) * W, w / 2 + 2), Math.max(w / 2 + 2, W - w / 2 - 2));
+    let y = Math.max(((1 - tmp.y) / 2) * H, h + 2);
     if (opacity > 0.05 && tmp.z <= 1) {
-      for (let n = 0; n < 6; n++) {
-        if (!placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 && Math.abs(p.y - y) < 21)) break;
-        y -= 21;
+      for (let n = 0; n < 8; n++) {
+        const hit = placed.find((p) => Math.abs(p.x - x) < (p.w + w) / 2 && y > p.y - p.h && y - h < p.y);
+        if (!hit) break;
+        y = hit.y - hit.h; // just above the label it would cover
       }
-      placed.push({ x, y, w });
+      placed.push({ x, y, w, h });
     }
+    y = Math.max(y, h + 2);
     el.style.opacity = tmp.z > 1 ? "0" : String(opacity);
     el.style.transform = `translate(-50%, -100%) translate(${x}px, ${y}px)`;
   };

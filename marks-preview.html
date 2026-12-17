@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Maven screen marks preview</title>
+    <style>
+      #page { position: fixed; inset: 0; overflow: auto; background: #fff; color: #222; font: 17px/1.65 Georgia, "Times New Roman", serif; }
+      #page .sheet { max-width: 640px; margin: 0 0 0 150px; padding: 48px 0 400px; }
+      #page h1 { font: 650 28px -apple-system, system-ui, sans-serif; margin: 0 0 14px; }
+      #page h2 { font: 600 19px -apple-system, system-ui, sans-serif; margin: 26px 0 8px; }
+      #page p { margin: 0 0 14px; }
+      #page .eq { font: italic 19px Georgia, serif; text-align: center; margin: 12px 0 16px; }
+      #page code { font: 15px ui-monospace, Menlo, monospace; }
+      #page figure { margin: 10px 0 18px; }
+      body.dark #page { background: #1e1f22; color: #d8d9dc; }
+    </style>
+  </head>
+  <body>
+    <div id="page">
+      <div class="sheet">
+        <h1>Binary search</h1>
+        <p>Binary search finds a target value in a sorted array by repeatedly halving the part of the array that could still contain it.
+        Each step compares the target with the middle element and throws away the half where the target cannot be.</p>
+        <p>Because the search space halves every time, an array of n elements needs at most about log2 n comparisons, so the running time is</p>
+        <div class="eq">T(n) = T(n/2) + O(1) = O(log n)</div>
+        <h2>The steps</h2>
+        <p>Set low to the first index and high to the last index.</p>
+        <p>While low is at most high, look at the middle index mid = (low + high) / 2.</p>
+        <p>If the middle element is the target, you are done; if it is smaller, move low to mid + 1, otherwise move high to mid - 1.</p>
+        <figure id="fig">
+          <svg width="520" height="150" viewBox="0 0 520 150" font-family="Menlo, monospace" font-size="15">
+            <g fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="10" y="40" width="500" height="44" />
+              <line x1="60" y1="40" x2="60" y2="84" /><line x1="110" y1="40" x2="110" y2="84" /><line x1="160" y1="40" x2="160" y2="84" />
+              <line x1="210" y1="40" x2="210" y2="84" /><line x1="260" y1="40" x2="260" y2="84" /><line x1="310" y1="40" x2="310" y2="84" />
+              <line x1="360" y1="40" x2="360" y2="84" /><line x1="410" y1="40" x2="410" y2="84" /><line x1="460" y1="40" x2="460" y2="84" />
+            </g>
+            <g fill="currentColor" text-anchor="middle">
+              <text x="35" y="68">2</text><text x="85" y="68">5</text><text x="135" y="68">8</text><text x="185" y="68">12</text><text x="235" y="68">16</text>
+              <text x="285" y="68">23</text><text x="335" y="68">38</text><text x="385" y="68">56</text><text x="435" y="68">72</text><text x="485" y="68">91</text>
+              <text x="35" y="118">low</text><text x="235" y="118">mid</text><text x="485" y="118">high</text>
+            </g>
+          </svg>
+        </figure>
+        <p>A common mistake is to write the middle as (low + high) / 2 in a language with fixed-size integers: the sum can overflow.
+        Writing low + (high - low) / 2 gives the same index without the overflow.</p>
+        <p>Binary search only works on sorted data. On an unsorted array it can miss a value that is there, so sort first or use a linear scan.</p>
+        <h2>Cost</h2>
+        <p>Searching one million sorted numbers takes about 20 comparisons, while a linear scan may need all one million.</p>
+        <p>The same halving idea appears in bisection for roots of equations, in B-trees and in git bisect.</p>
+      </div>
+    </div>
+    <script type="module" src="/src/dev/marks-preview.ts"></script>
+  </body>
+</html>

@@ -1,6 +1,8 @@
 # MAVEN natural voice: Kokoro-82M running locally (no network, no cost).
-# Uses Apple's MLX on the GPU (about 5x faster than real time on an M4); falls
-# back to ONNX on the CPU if MLX isn't installed.
+# On a Mac it uses Apple's MLX on the GPU (about 5x faster than real time on an
+# M4). Everywhere else (Windows, Linux), or if MLX isn't installed, it runs the
+# ONNX model on the CPU (about 0.9 GB of memory). MAVEN_TTS_ENGINE=onnx forces
+# the CPU path on a Mac too, to test what Windows users hear.
 #
 # Voxi (an Apache-2.0 Kokoro fine-tune, IOTEverythin/voxi-tts) adds one British
 # voice with eight emotion packs. With the voice "voxi", each line is spoken in
@@ -11,10 +13,12 @@
 #   {"id": 1, "text": "...", "voice": "af_heart", "speed": 1.0, "tone": "curious", "first": true, "out": "/path.wav"}
 # and one JSON reply per line on stdout: {"id": 1, "ok": true, "dur": 2.4}
 # Install Voxi once with:  python maven_tts.py --install-voxi
+# (MLX on a Mac; elsewhere it is exported to ONNX for the CPU: --install-voxi-onnx)
 # Written by MAVEN into ~/Maven/voice/ (rewritten when MAVEN updates).
 
 import json
 import os
+import platform
 import re
 import sys
 import time
@@ -24,6 +28,8 @@ MLX_REPO = "mlx-community/Kokoro-82M-bf16"
 HF_CACHE = os.path.expanduser("~/.cache/huggingface/hub/models--" + MLX_REPO.replace("/", "--"))
 VOXI_REPO = "IOTEverythin/voxi-tts"
 VOXI_DIR = os.path.join(HERE, "voxi")
+VOXI_ONNX = os.path.join(VOXI_DIR, "voxi.onnx")
+VOXI_ONNX_VOICES = os.path.join(VOXI_DIR, "voices.npz")
 DEFAULT = "af_heart"
 SR = 24000
 
@@ -186,17 +192,52 @@ def load_mlx():
 
 
 def load_onnx():
+    import numpy as np
     from kokoro_onnx import Kokoro
 
-    kokoro = Kokoro(os.path.join(HERE, "kokoro-v1.0.onnx"), os.path.join(HERE, "voices-v1.0.bin"))
+    # Each model is about 0.3 GB on disk and more in memory: with Voxi installed
+    # the stock one only loads if a stock voice is actually asked for.
+    stock = {}
+
+    def kokoro():
+        if "m" not in stock:
+            stock["m"] = Kokoro(os.path.join(HERE, "kokoro-v1.0.onnx"), os.path.join(HERE, "voices-v1.0.bin"))
+        return stock["m"]
+
+    voxi = {"model": None, "packs": {}}
+    if voxi_onnx_installed():
+        try:
+            voxi["model"] = Kokoro(VOXI_ONNX, VOXI_ONNX_VOICES)
+        except Exception as e:
+            sys.stderr.write(f"Voxi unavailable ({e}); using {DEFAULT}\n")
+
+    def pack(tone):
+        """The tone's mix of emotion packs (made once per tone, kept in memory)."""
+        mix, _, _ = tone_of(tone)
+        key = tuple(sorted(mix.items()))
+        if key not in voxi["packs"]:
+            v = sum(voxi["model"].voices[f"bf_{k}"] * w for k, w in mix.items())
+            voxi["packs"][key] = (v / sum(mix.values())).astype(np.float32)
+        return voxi["packs"][key]
 
     def synth(text, voice, speed, tone=None, first=True):
         if voice == "voxi":
-            raise RuntimeError("Voxi needs MLX")
+            if voxi["model"] is None:
+                raise RuntimeError("Voxi is not installed")
+            _, before, after = tone_of(tone)
+            samples, sr = voxi["model"].create(text, voice=pack(tone), speed=min(2.0, speed * VOXI_PACE), lang="en-gb")
+            gap = lambda s: np.zeros(int(sr * s), dtype=np.float32)
+            return np.concatenate([gap(before if first else 0), samples, gap(after)]), sr
         lang = "en-gb" if voice.startswith("b") else "en-us"
-        return kokoro.create(text, voice=voice, speed=speed, lang=lang)
+        return kokoro().create(text, voice=voice, speed=speed, lang=lang)
 
-    return "onnx", synth, lambda: synth("Ready.", DEFAULT, 1.0)
+    def warm():
+        if voxi["model"] is not None:
+            synth("Ready.", "voxi", 1.0, "friendly")
+        else:
+            synth("Ready.", DEFAULT, 1.0)
+
+    return "onnx", synth, warm
 
 
 def voxi_installed():
@@ -205,14 +246,23 @@ def voxi_installed():
     )
 
 
+def voxi_onnx_installed():
+    return os.path.exists(VOXI_ONNX) and os.path.exists(VOXI_ONNX_VOICES)
+
+
+def download_voxi():
+    from huggingface_hub import snapshot_download
+
+    os.environ.pop("HF_HUB_OFFLINE", None)
+    return snapshot_download(VOXI_REPO, allow_patterns=["kokoro_voxi_v1.pth", "config.json", "voices/*.pt"])
+
+
 def install_voxi():
     """Download Voxi (about 330 MB) and convert it to MLX next to this script."""
     import mlx.core as mx
     import torch
-    from huggingface_hub import snapshot_download
 
-    os.environ.pop("HF_HUB_OFFLINE", None)
-    src = snapshot_download(VOXI_REPO, allow_patterns=["kokoro_voxi_v1.pth", "config.json", "voices/*.pt"])
+    src = download_voxi()
     os.makedirs(os.path.join(VOXI_DIR, "voices"), exist_ok=True)
     weights = {}
     for group, state in torch.load(os.path.join(src, "kokoro_voxi_v1.pth"), map_location="cpu", weights_only=True).items():
@@ -231,22 +281,114 @@ def install_voxi():
     print("Voxi installed")
 
 
+def export_onnx(config_path, weights_path, out_path, check=True):
+    """Export a Kokoro checkpoint to ONNX with the inputs kokoro-onnx expects
+    (tokens, style, speed -> audio), the same layout as kokoro-v1.0.onnx."""
+    import numpy as np
+    import torch
+    import tempfile
+    from kokoro.model import KModel
+
+    # Fine-tunes like Voxi are saved from a training wrapper ("module.") with
+    # PyTorch's newer weight-norm names; Kokoro's modules use the older ones.
+    ckpt = {}
+    for group, state in torch.load(weights_path, map_location="cpu", weights_only=True).items():
+        ckpt[group] = {
+            k.removeprefix("module.").replace("parametrizations.weight.original0", "weight_g").replace("parametrizations.weight.original1", "weight_v"): v.float()
+            for k, v in state.items()
+        }
+    with tempfile.TemporaryDirectory() as td:
+        clean = os.path.join(td, "model.pth")
+        torch.save(ckpt, clean)
+        model = KModel(repo_id="hexgrad/Kokoro-82M", config=config_path, model=clean, disable_complex=True).eval()
+    for group, state in ckpt.items():  # every weight must land (Kokoro's own loader only logs misses)
+        missing, unexpected = getattr(model, group).load_state_dict(state, strict=False)
+        missing = [k for k in missing if ".stft." not in k]  # the CPU-friendly STFT's fixed tables
+        if missing or unexpected:
+            raise RuntimeError(f"{group}: weights don't fit Kokoro (missing {missing[:3]}, unexpected {unexpected[:3]})")
+
+    class Graph(torch.nn.Module):
+        def __init__(self, m):
+            super().__init__()
+            self.m = m
+
+        def forward(self, tokens, style, speed):
+            audio, _ = self.m.forward_with_tokens(tokens, style, speed)
+            return audio
+
+    graph = Graph(model)
+    tokens = torch.LongTensor([[0, *range(50, 90), 0]])
+    style = torch.randn(1, 256) * 0.1
+    speed = torch.FloatTensor([1.0])
+    tmp = out_path + ".tmp"
+    with torch.no_grad():
+        torch.onnx.export(
+            graph, (tokens, style, speed), tmp,
+            input_names=["tokens", "style", "speed"], output_names=["audio"],
+            dynamic_axes={"tokens": {1: "sequence_length"}, "audio": {0: "audio_length"}},
+            opset_version=20, do_constant_folding=True, dynamo=False,
+        )
+        if check:  # the exported graph must run and match the original's timing and loudness
+            import onnxruntime as rt
+
+            ref = graph(tokens, style, speed).numpy()
+            got = rt.InferenceSession(tmp).run(None, {"tokens": tokens.numpy(), "style": style.numpy(), "speed": speed.numpy()})[0]
+            # Kokoro adds random noise to its excitation, so samples never match
+            # exactly: compare length (the predicted durations) and loudness.
+            rms = lambda x: float(np.sqrt(np.mean(np.square(x)))) if len(x) else 0.0
+            ok = abs(len(ref) - len(got)) <= 1 and np.isfinite(got).all() and 0.5 < rms(got) / max(rms(ref), 1e-9) < 2.0
+            if not ok:
+                os.remove(tmp)
+                raise RuntimeError(f"ONNX export doesn't match the original (length {len(ref)} vs {len(got)}, loudness {rms(ref):.3f} vs {rms(got):.3f})")
+    os.replace(tmp, out_path)
+
+
+def install_voxi_onnx():
+    """Download Voxi and export it to ONNX for the CPU (Windows, Linux, or a Mac without MLX)."""
+    import numpy as np
+    import torch
+
+    src = download_voxi()
+    os.makedirs(VOXI_DIR, exist_ok=True)
+    export_onnx(os.path.join(src, "config.json"), os.path.join(src, "kokoro_voxi_v1.pth"), VOXI_ONNX)
+    packs = {}
+    for p in PACKS:
+        v = torch.load(os.path.join(src, "voices", f"bf_{p}.pt"), map_location="cpu", weights_only=True)
+        packs[f"bf_{p}"] = v.float().numpy().reshape(-1, 1, 256)
+    np.savez(VOXI_ONNX_VOICES, **packs)
+    print("Voxi installed (ONNX)")
+
+
+def use_mlx():
+    """MLX only on Apple Silicon Macs, and not when the CPU path is asked for."""
+    forced = os.environ.get("MAVEN_TTS_ENGINE", "").lower()
+    if forced:
+        return forced == "mlx"
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
+
+
 def main():
     import soundfile as sf
 
+    if "--install-voxi-onnx" in sys.argv:
+        return install_voxi_onnx()
     if "--install-voxi" in sys.argv:
-        return install_voxi()
+        return install_voxi() if use_mlx() else install_voxi_onnx()
     if "--speakable" in sys.argv:  # debugging: python maven_tts.py --speakable "3×10^8 m/s"
         return print(speakable(sys.argv[-1]))
 
     t0 = time.time()
-    try:
-        engine, synth, warm = load_mlx()
-    except Exception as e:
-        sys.stderr.write(f"MLX unavailable ({e}); using ONNX on the CPU\n")
+    engine = None
+    if use_mlx():
+        try:
+            engine, synth, warm = load_mlx()
+        except Exception as e:
+            sys.stderr.write(f"MLX unavailable ({e}); using ONNX on the CPU\n")
+    if engine is None:
         engine, synth, warm = load_onnx()
     warm()
-    out({"ready": True, "engine": engine, "voxi": voxi_installed(), "load_s": round(time.time() - t0, 2)})
+    voxi = voxi_installed() if engine == "mlx" else voxi_onnx_installed()
+    out({"ready": True, "engine": engine, "voxi": voxi, "load_s": round(time.time() - t0, 2)})
 
     for line in sys.stdin:
         line = line.strip()

@@ -129,6 +129,11 @@ func capture(allowClipboard: Bool, pid: pid_t? = nil) -> [String: Any] {
         if let s = axString(f, kAXSelectedTextAttribute), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             selection = s
             method = "accessibility"
+            // Where it is on screen: the same words elsewhere on the page lose to these.
+            if let r = selectionBounds(f) {
+                setFocus(r)
+                result["selRect"] = rectJSON(r)
+            }
         }
         // Full text of the focused element (Notes, Mail, TextEdit, Word…), for reading context.
         if let value = axString(f, kAXValueAttribute), value.count > 20, value.count < 400_000 {
@@ -179,48 +184,7 @@ func frontWindowId(pid: pid_t) -> CGWindowID? {
     return nil
 }
 
-func runOcr(pid: pid_t) async throws -> [String: Any] {
-    let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-    let wanted = frontWindowId(pid: pid)
-    let candidates = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 }
-    guard let win = candidates.first(where: { $0.windowID == wanted }) ?? candidates.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) else {
-        throw NSError(domain: "maven", code: 1, userInfo: [NSLocalizedDescriptionKey: "no window to capture"])
-    }
-    let filter = SCContentFilter(desktopIndependentWindow: win)
-    let cfg = SCStreamConfiguration()
-    let scale = CGFloat(filter.pointPixelScale)
-    cfg.width = Int(win.frame.width * scale)
-    cfg.height = Int(win.frame.height * scale)
-    cfg.showsCursor = false
-    let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-
-    let request = VNRecognizeTextRequest()
-    request.recognitionLevel = .accurate
-    request.usesLanguageCorrection = true
-    let handler = VNImageRequestHandler(cgImage: image, options: [:])
-    try handler.perform([request])
-
-    let frame = win.frame
-    var lines: [OcrLine] = []
-    for obs in request.results ?? [] {
-        guard let top = obs.topCandidates(1).first else { continue }
-        lines.append(OcrLine(observation: top, text: top.string, frame: frame, box: obs.boundingBox))
-    }
-    // Reading order: top to bottom, then left to right.
-    lines.sort { a, b in
-        if abs(a.box.maxY - b.box.maxY) > 0.008 { return a.box.maxY > b.box.maxY }
-        return a.box.minX < b.box.minX
-    }
-    ocrLock.withLock { lastOcr = lines }
-    return ["text": lines.map { $0.text }.joined(separator: "\n"), "lines": lines.count,
-            "window": ["x": frame.minX, "y": frame.minY, "w": frame.width, "h": frame.height]]
-}
-
-func toGlobal(_ bb: CGRect, _ frame: CGRect) -> [String: Double] {
-    let x = frame.minX + bb.minX * frame.width
-    let y = frame.minY + (1 - bb.maxY) * frame.height
-    return ["x": Double(x), "y": Double(y), "w": Double(bb.width * frame.width), "h": Double(bb.height * frame.height)]
-}
+// Reading a window, the page and its marks: see screen.swift.
 
 func normalize(_ s: String) -> String {
     // Lowercase, plain quotes and dashes, single spaces: OCR and the model
@@ -230,58 +194,6 @@ func normalize(_ s: String) -> String {
         .replacingOccurrences(of: "\u{201C}", with: "\"").replacingOccurrences(of: "\u{201D}", with: "\"")
         .replacingOccurrences(of: "\u{2014}", with: "-").replacingOccurrences(of: "\u{2013}", with: "-")
     return plain.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
-}
-
-/// Find a quoted phrase in the last OCR result and return its on-screen rectangles.
-/// Exact matches only (one line, or running across consecutive lines). Nothing
-/// is marked when the words aren't really on screen: a loose "close enough"
-/// match used to put marks on unrelated text.
-func locate(_ quote: String) -> [[String: Double]] {
-    ocrLock.lock(); let lines = lastOcr; ocrLock.unlock()
-    let q = normalize(quote)
-    // Too short to be unambiguous ("the", "it").
-    guard q.count >= 4, !lines.isEmpty else { return [] }
-
-    // 1) Inside a single line: precise sub-range box.
-    for line in lines {
-        let lower = normalize(line.text)
-        guard lower.contains(q) else { continue }
-        let raw = line.text.lowercased()
-        if let r = raw.range(of: quote.lowercased()) {
-            let start = line.text.index(line.text.startIndex, offsetBy: raw.distance(from: raw.startIndex, to: r.lowerBound))
-            let end = line.text.index(start, offsetBy: raw.distance(from: r.lowerBound, to: r.upperBound))
-            if let box = try? line.observation.boundingBox(for: start..<end) {
-                return [toGlobal(box.boundingBox, line.frame)]
-            }
-        }
-        return [toGlobal(line.box, line.frame)]
-    }
-    // 2) Running across consecutive lines (a phrase that wraps).
-    let first = q.split(separator: " ").first.map(String.init) ?? ""
-    for i in 0..<lines.count {
-        guard normalize(lines[i].text).contains(first) else { continue }
-        var joined = ""
-        var span: [OcrLine] = []
-        for j in i..<min(i + 4, lines.count) {
-            joined = joined.isEmpty ? normalize(lines[j].text) : joined + " " + normalize(lines[j].text)
-            span.append(lines[j])
-            if joined.contains(q) { return span.map { toGlobal($0.box, $0.frame) } }
-            if joined.count > q.count + 200 { break }
-        }
-    }
-    return []
-}
-
-/// The text visible on screen right now (from the last OCR pass), for the
-/// lesson prompt: the model quotes only from this when it marks the screen.
-func screenText(limit: Int) -> String {
-    ocrLock.lock(); let lines = lastOcr; ocrLock.unlock()
-    var out = ""
-    for l in lines {
-        if out.count + l.text.count > limit { break }
-        out += l.text + "\n"
-    }
-    return out
 }
 
 // MARK: - PDF context
@@ -482,25 +394,6 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 }
 
 let speaker = Speaker()
-
-// MARK: - Scroll watch (clears annotations when the page moves)
-
-var scrollMonitor: Any?
-var lastScroll = Date.distantPast
-
-func setScrollWatch(_ on: Bool) {
-    if on, scrollMonitor == nil {
-        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel]) { _ in
-            if Date().timeIntervalSince(lastScroll) > 0.3 {
-                lastScroll = Date()
-                emit(["event": "scroll"])
-            }
-        }
-    } else if !on, let m = scrollMonitor {
-        NSEvent.removeMonitor(m)
-        scrollMonitor = nil
-    }
-}
 
 // MARK: - Ctrl+Option chord (start the lasso)
 
@@ -904,58 +797,12 @@ func ocrLines(_ image: CGImage, frame: CGRect) throws -> [OcrLine] {
     return lines
 }
 
-/// rect and poly are global points, top-left origin. MAVEN's own windows are left out.
-func snap(rect: CGRect, poly: [CGPoint]) async throws -> [String: Any] {
-    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-    let center = CGPoint(x: rect.midX, y: rect.midY)
-    guard let display = content.displays.first(where: { $0.frame.contains(center) }) ?? content.displays.first else {
-        throw NSError(domain: "maven", code: 2, userInfo: [NSLocalizedDescriptionKey: "no display"])
-    }
-    let mine = content.applications.filter { $0.processID == getppid() || $0.processID == getpid() }
-    let filter = SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: [])
-    let scale = CGFloat(filter.pointPixelScale)
-    let local = rect.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
-        .intersection(CGRect(origin: .zero, size: display.frame.size))
-    guard local.width >= 4, local.height >= 4 else { throw NSError(domain: "maven", code: 3, userInfo: [NSLocalizedDescriptionKey: "empty region"]) }
-    let cfg = SCStreamConfiguration()
-    cfg.sourceRect = local
-    cfg.width = Int(local.width * scale)
-    cfg.height = Int(local.height * scale)
-    cfg.showsCursor = false
-    let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-
-    let gframe = CGRect(x: display.frame.minX + local.minX, y: display.frame.minY + local.minY, width: local.width, height: local.height)
-    let lines = try ocrLines(image, frame: gframe)
-    let inside = lines.filter { line in
-        let g = toGlobal(line.box, line.frame)
-        return pointInPolygon(CGPoint(x: g["x"]! + g["w"]! / 2, y: g["y"]! + g["h"]! / 2), poly)
-    }
-    ocrLock.withLock { lastOcr = lines }
-
-    // Read the rest of the display in the background, so marks can point anywhere on it.
-    let fullFilter = filter
-    Task.detached {
-        let fc = SCStreamConfiguration()
-        fc.width = Int(display.frame.width * scale)
-        fc.height = Int(display.frame.height * scale)
-        fc.showsCursor = false
-        if let full = try? await SCScreenshotManager.captureImage(contentFilter: fullFilter, configuration: fc),
-           let all = try? ocrLines(full, frame: display.frame) {
-            ocrLock.withLock { lastOcr = all }
-        }
-    }
-    let pick = inside.isEmpty ? lines : inside
-    return ["image": jpegBase64(image, maxSide: 1280), "mime": "image/jpeg",
-            "text": pick.map { $0.text }.joined(separator: "\n"),
-            "around": lines.map { $0.text }.joined(separator: "\n"),
-            "lines": pick.count]
-}
-
 // MARK: - Dispatch
 
 func handle(_ msg: [String: Any]) {
     let id = msg["id"] ?? 0
     let cmd = msg["cmd"] as? String ?? ""
+    if handlePage(cmd, msg, id) { return }
     switch cmd {
     case "ping":
         reply(id, "pong")
@@ -972,25 +819,12 @@ func handle(_ msg: [String: Any]) {
         let allowClip = msg["clipboard"] as? Bool ?? true
         let pid = (msg["pid"] as? Int).map { pid_t($0) }
         reply(id, capture(allowClipboard: allowClip, pid: pid))
-    case "ocr":
-        let pid = pid_t(msg["pid"] as? Int ?? Int(frontmostApp()?.processIdentifier ?? 0))
-        Task {
-            do { reply(id, try await runOcr(pid: pid)) } catch { fail(id, error.localizedDescription) }
-        }
-    case "locate":
-        let quotes = msg["texts"] as? [String] ?? []
-        reply(id, quotes.map { locate($0) })
     case "fixText":
         reply(id, applyFixes(msg["text"] as? String ?? ""))
     case "setVoiceWords":
         let hints = msg["hints"] as? [String] ?? []
         let fixes = msg["fixes"] as? [[String]] ?? []
         DispatchQueue.main.async { setVoiceWords(hints: hints, fixes: fixes) }
-        reply(id, true)
-    case "screenText":
-        reply(id, screenText(limit: msg["limit"] as? Int ?? 3500))
-    case "clearOcr":
-        ocrLock.lock(); lastOcr = []; ocrLock.unlock()
         reply(id, true)
     case "pdf":
         reply(id, pdfContext(path: msg["path"] as? String ?? "", selection: msg["selection"] as? String ?? ""))
@@ -1060,16 +894,6 @@ func handle(_ msg: [String: Any]) {
         let on = msg["on"] as? Bool ?? false
         DispatchQueue.main.async { setLassoTracking(on) }
         reply(id, AXIsProcessTrusted())
-    case "snap":
-        let r = CGRect(x: msg["x"] as? Double ?? 0, y: msg["y"] as? Double ?? 0, width: msg["w"] as? Double ?? 0, height: msg["h"] as? Double ?? 0)
-        let poly = (msg["poly"] as? [[Double]] ?? []).compactMap { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
-        Task {
-            do { reply(id, try await snap(rect: r, poly: poly)) } catch { fail(id, error.localizedDescription) }
-        }
-    case "watchScroll":
-        let on = msg["on"] as? Bool ?? false
-        DispatchQueue.main.async { setScrollWatch(on) }
-        reply(id, true)
     default:
         fail(id, "unknown command \(cmd)")
     }

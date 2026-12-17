@@ -271,7 +271,45 @@ export function layoutGeometry(spec: GeoSpec): GeoLayout {
     const ly = y + (dy / len) * 13 + 4;
     parts.push({ key: `p:${name}`, dot: [x, y], color: "ink", label: { x: lx, y: ly, text: name, anchor: dx > 4 ? "start" : dx < -4 ? "end" : "middle" }, cls: "geo-point" });
   }
+  spreadLabels(parts);
   return { W, H, parts, errors };
+}
+
+/** A label's box on screen, roughly (12.5–13 px bold text, baseline at y). */
+function labelBox(l: NonNullable<GeoPart["label"]>, tick: boolean) {
+  const w = l.text.length * (tick ? 5.6 : 7.4) + 2;
+  const x0 = l.anchor === "start" ? l.x : l.anchor === "end" ? l.x - w : l.x - w / 2;
+  return { x0, y0: l.y - (tick ? 9 : 11), x1: x0 + w, y1: l.y + (tick ? 2 : 3) };
+}
+
+/** Labels that would be drawn over one another (a short side's name between
+ *  its two corner letters, a tick number under a point) are moved to the
+ *  nearest free spot. Point names stay where they are; the others move. */
+function spreadLabels(parts: GeoPart[]) {
+  type B = ReturnType<typeof labelBox>;
+  const hits = (a: B, b: B) => a.x0 < b.x1 + 1 && b.x0 < a.x1 + 1 && a.y0 < b.y1 + 1 && b.y0 < a.y1 + 1;
+  const placed: B[] = [];
+  const withLabel = parts.filter((p) => p.label);
+  const order = [...withLabel.filter((p) => p.cls === "geo-point"), ...withLabel.filter((p) => p.cls !== "geo-point")];
+  for (const p of order) {
+    const l = p.label!;
+    const tick = p.cls === "geo-tick";
+    let best = labelBox(l, tick);
+    if (p.cls !== "geo-point" && placed.some((b) => hits(best, b))) {
+      const tries: [number, number][] = [];
+      for (const r of [1, 2, 3]) for (const [dx, dy] of [[0, 14], [0, -14], [16, 0], [-16, 0], [12, 12], [-12, 12], [12, -12], [-12, -12]]) tries.push([dx * r, dy * r]);
+      for (const [dx, dy] of tries) {
+        const c = labelBox({ ...l, x: l.x + dx, y: l.y + dy }, tick);
+        if (!placed.some((b) => hits(c, b))) {
+          l.x += dx;
+          l.y += dy;
+          best = c;
+          break;
+        }
+      }
+    }
+    placed.push(best);
+  }
 }
 
 function niceUnit(span: number): number {

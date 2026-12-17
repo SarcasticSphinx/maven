@@ -39,7 +39,8 @@ pub fn ensure() -> Result<()> {
             fs::write(p, body)?;
         }
     }
-    refresh_core_prompt(include_str!("../defaults/core.txt"))?;
+    refresh_prompt("core", include_str!("../defaults/core.txt"))?;
+    refresh_prompt("block_b", include_str!("../defaults/block_b.txt"))?;
     for name in ["knowledge.jsonl", "usage.jsonl"] {
         let p = path(name);
         if !p.exists() {
@@ -79,14 +80,14 @@ fn fingerprint(s: &str) -> String {
     format!("{h:016x}")
 }
 
-/// Keep ~/Maven/prompts/core.txt in step with the app's own prompt unless
-/// you've edited it. `.core.seed` remembers which default was last written:
-/// an untouched copy is replaced by a newer default; an edited one is kept.
-/// A copy from before this marker existed is saved as core.before-update.txt
-/// and replaced once, so older installs get the new prompt.
-fn refresh_core_prompt(default: &str) -> Result<()> {
-    let live = path("prompts/core.txt");
-    let seed = path("prompts/.core.seed");
+/// Keep ~/Maven/prompts/<name>.txt (core, block_b) in step with the app's own
+/// prompt unless you've edited it. `.<name>.seed` remembers which default was
+/// last written: an untouched copy is replaced by a newer default; an edited
+/// one is kept. A copy from before this marker existed is saved as
+/// <name>.before-update.txt and replaced once, so older installs get the new prompt.
+fn refresh_prompt(name: &str, default: &str) -> Result<()> {
+    let live = path(&format!("prompts/{name}.txt"));
+    let seed = path(&format!("prompts/.{name}.seed"));
     let want = fingerprint(default);
     let current = fs::read_to_string(&live).unwrap_or_default();
     let marked = fs::read_to_string(&seed).ok().map(|s| s.trim().to_string());
@@ -95,7 +96,7 @@ fn refresh_core_prompt(default: &str) -> Result<()> {
         Some(m) => fingerprint(&current) == *m,              // untouched older default: update
         None => {
             if !current.is_empty() && current != default {
-                fs::write(path("prompts/core.before-update.txt"), &current)?;
+                fs::write(path(&format!("prompts/{name}.before-update.txt")), &current)?;
             }
             true
         }
@@ -190,6 +191,9 @@ pub struct Routing {
     pub utility: String,
     /// "Visualize" lessons: planning a rich 3D scene is where a stronger model pays off.
     pub visualize: String,
+    /// Small talk ("hey, how's it going"): a small fast model with a short
+    /// prompt. It hands anything that needs teaching to the lesson models.
+    pub chat: String,
 }
 impl Default for Routing {
     fn default() -> Self {
@@ -200,6 +204,7 @@ impl Default for Routing {
             expert: "sonnet".into(),
             utility: "haiku".into(),
             visualize: "sonnet".into(),
+            chat: "or-nano".into(),
         }
     }
 }
@@ -234,6 +239,11 @@ pub struct Settings {
     pub barge_in: bool,
     /// Colour of your pointer while circling with Ctrl+Option (CSS colour).
     pub cursor_color: String,
+    /// Lessons may search the web when a question needs fresh or checkable facts.
+    pub web_search: bool,
+    /// When the screen shows pictures (diagrams, charts), a small picture of it
+    /// goes with the question so Maven can mark inside them.
+    pub screen_vision: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -242,7 +252,8 @@ impl Default for Settings {
         p.insert("nginx".into(), "engine-x".into());
         p.insert("RUET".into(), "roo-et".into());
         Self {
-            hotkey: "Alt+Space".into(),
+            // Windows keeps Alt + Space for every window's system menu.
+            hotkey: if cfg!(windows) { "Control+Alt+Space" } else { "Alt+Space" }.into(),
             voice: String::new(),
             speed: 1.0,
             quiet: false,
@@ -263,6 +274,8 @@ impl Default for Settings {
             voice_input: true,
             barge_in: true,
             cursor_color: "#F24822".into(),
+            web_search: true,
+            screen_vision: true,
         }
     }
 }
@@ -328,6 +341,28 @@ pub struct ModelsConfig {
     pub providers: BTreeMap<String, ProviderDef>,
     pub models: BTreeMap<String, ModelDef>,
     pub max_tokens: BTreeMap<String, u32>,
+    /// How a lesson looks things up on the web when it needs to.
+    #[serde(default)]
+    pub web_search: WebSearch,
+}
+
+/// OpenRouter web search for lessons. Exa with 3 short results keeps a
+/// searched answer around 1-2 cents ($0.007 per search plus the results read
+/// as input); lessons that don't search cost nothing extra.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct WebSearch {
+    pub engine: String,
+    pub max_results: u32,
+    /// Across all searches in one answer.
+    pub max_total_results: u32,
+    /// "low" | "medium" | "high": how much of each page the model reads.
+    pub context: String,
+}
+impl Default for WebSearch {
+    fn default() -> Self {
+        Self { engine: "exa".into(), max_results: 3, max_total_results: 6, context: "low".into() }
+    }
 }
 
 fn default_models() -> ModelsConfig {
@@ -427,10 +462,62 @@ pub fn usage_rows() -> Vec<UsageRow> {
     read("usage.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// Whether caching the teaching prompt for 12 hours pays for you. Through
+/// OpenRouter, GPT-6.2 Sol's automatic cache bills the first, uncached request
+/// at the plain input price (seen in usage.jsonl), and a break of over 30
+/// minutes starts cold again. A 12-hour cache costs 2.5x the input price to
+/// write, once. This replays your last two weeks of lessons under both and
+/// says whether 12 hours is cheaper; with too little history, it isn't used.
+pub fn long_cache_pays() -> bool {
+    let now = Utc::now();
+    let times: Vec<i64> = usage_rows()
+        .iter()
+        // Only calls that carried the long teaching prompt (lessons, not small utility calls).
+        .filter(|r| r.input + r.cache_read + r.cache_write >= 4000)
+        .filter_map(|r| chrono::DateTime::parse_from_rfc3339(&r.ts).ok())
+        .map(|t| t.with_timezone(&Utc))
+        .filter(|t| now.signed_duration_since(*t).num_days() < 14)
+        .map(|t| t.timestamp())
+        .collect();
+    long_cache_pays_for(&times)
+}
+
+/// For lessons at these times (unix seconds, oldest first).
+pub fn long_cache_pays_for(times: &[i64]) -> bool {
+    if times.len() < 4 {
+        return false;
+    }
+    let (mut cold_starts, mut writes_12h) = (0u32, 0u32);
+    let (mut last, mut written_12h) = (i64::MIN / 2, i64::MIN / 2);
+    for &t in times {
+        // The automatic cache lives on while you keep using it; a 12-hour one
+        // is counted from when it was written.
+        if t - last > 30 * 60 {
+            cold_starts += 1;
+        }
+        if t - written_12h > 12 * 3600 {
+            writes_12h += 1;
+            written_12h = t;
+        }
+        last = t;
+    }
+    // Ties go to 12h: same cost, and the first answer after a break is faster.
+    writes_12h as f64 * 2.5 <= cold_starts as f64
+}
+
+/// Usage-log modes of Maven's own test runs (evals, self-tests, benchmarks).
+/// They are logged with their cost but are not the learner's spending, so the
+/// monthly cap and its budget guard leave them out.
+pub fn is_dev_mode(mode: &str) -> bool {
+    matches!(mode, "eval" | "eval-judge" | "selftest" | "chat-test" | "live-test" | "benchmark")
+}
+
+/// What the learner spent this month (Maven's own test runs not counted).
 pub fn month_spend() -> f64 {
     let now = Utc::now();
     usage_rows()
         .iter()
+        .filter(|r| !is_dev_mode(&r.mode))
         .filter(|r| {
             chrono::DateTime::parse_from_rfc3339(&r.ts)
                 .map(|t| t.year() == now.year() && t.month() == now.month())
@@ -564,4 +651,33 @@ pub fn set_key(provider: &str, key: &str) -> Result<()> {
         e.set_password(key.trim())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cache_ttl_tests {
+    use super::long_cache_pays_for;
+
+    const MIN: i64 = 60;
+    const HOUR: i64 = 3600;
+    const DAY: i64 = 24 * HOUR;
+
+    #[test]
+    fn one_sitting_a_day_keeps_automatic_caching() {
+        // Every day: four questions a few minutes apart, then nothing until tomorrow.
+        let times: Vec<i64> = (0..5).flat_map(|d| (0..4).map(move |i| d * DAY + i * 5 * MIN)).collect();
+        assert!(!long_cache_pays_for(&times));
+    }
+
+    #[test]
+    fn coming_back_after_breaks_the_same_day_pays_for_12_hours() {
+        // Every day: morning, after lunch and evening sessions.
+        let times: Vec<i64> = (0..5).flat_map(|d| [0, 10 * MIN, 4 * HOUR, 4 * HOUR + 5 * MIN, 9 * HOUR].map(|o| d * DAY + o)).collect();
+        assert!(long_cache_pays_for(&times));
+    }
+
+    #[test]
+    fn too_little_history_uses_the_default() {
+        assert!(!long_cache_pays_for(&[]));
+        assert!(!long_cache_pays_for(&[0, 2 * HOUR, 4 * HOUR]));
+    }
 }

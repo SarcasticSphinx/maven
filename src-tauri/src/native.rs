@@ -1,5 +1,8 @@
 //! Client for the long-running Swift helper (maven-native). One JSON request per
 //! line on stdin, one JSON reply or event per line on stdout.
+//!
+//! Where no helper ships (Windows for now), the same calls go to the
+//! in-process stand-in in platform/helper.rs instead.
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
@@ -15,22 +18,26 @@ use tokio::sync::{oneshot, Mutex};
 type Pending = Arc<parking_lot::Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
 pub struct Native {
-    stdin: Mutex<ChildStdin>,
+    backend: Backend,
     pending: Pending,
     next: AtomicU64,
-    _child: Mutex<Child>,
 }
 
-fn helper_path() -> std::path::PathBuf {
-    // Tauri places sidecars next to the main executable, both in dev
-    // (target/debug) and in the bundle (Contents/MacOS).
-    let exe = std::env::current_exe().expect("current exe");
-    exe.parent().unwrap().join("maven-native")
+enum Backend {
+    Process { stdin: Mutex<ChildStdin>, _child: Mutex<Child> },
+    #[cfg(not(target_os = "macos"))]
+    Local(crate::platform::helper::Local),
 }
 
 impl Native {
     pub fn spawn(on_event: impl Fn(Value) + Send + Sync + 'static) -> Result<Arc<Self>> {
-        let mut child = Command::new(helper_path())
+        let path = crate::platform::helper_path();
+        #[cfg(not(target_os = "macos"))]
+        if !path.exists() {
+            let local = crate::platform::helper::Local::new(Arc::new(on_event));
+            return Ok(Arc::new(Self { backend: Backend::Local(local), pending: Default::default(), next: AtomicU64::new(1) }));
+        }
+        let mut child = Command::new(path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -60,14 +67,23 @@ impl Native {
             }
         });
         Ok(Arc::new(Self {
-            stdin: Mutex::new(stdin),
+            backend: Backend::Process { stdin: Mutex::new(stdin), _child: Mutex::new(child) },
             pending,
             next: AtomicU64::new(1),
-            _child: Mutex::new(child),
         }))
     }
 
     pub async fn call(&self, cmd: &str, mut args: Value, timeout_ms: u64) -> Result<Value> {
+        let stdin = match &self.backend {
+            Backend::Process { stdin, .. } => stdin,
+            #[cfg(not(target_os = "macos"))]
+            Backend::Local(local) => {
+                return match tokio::time::timeout(Duration::from_millis(timeout_ms), local.call(cmd, args)).await {
+                    Ok(r) => r.map_err(|e| anyhow!(e)),
+                    Err(_) => Err(anyhow!("helper timeout on {cmd}")),
+                };
+            }
+        };
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().insert(id, tx);
@@ -79,7 +95,7 @@ impl Native {
         let mut line = serde_json::to_string(&args)?;
         line.push('\n');
         {
-            let mut stdin = self.stdin.lock().await;
+            let mut stdin = stdin.lock().await;
             stdin.write_all(line.as_bytes()).await?;
             stdin.flush().await?;
         }

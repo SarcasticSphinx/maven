@@ -497,7 +497,7 @@ const HOW_MAVEN_SHOWS: &str = "HOW MAVEN DISPLAYS BOARD ITEMS TODAY (facts about
 - \"diagram\": an exact flat drawing in world coordinates (a side view or cut-away of a real thing): filled shapes with outlines, \"forces\" as thick coloured arrows with their names at the tip, \"flows\" as streams of moving dots with an arrowhead, part labels as callouts on leader lines outside the drawing. The same id sent again adds or changes parts.
 - \"steps\": numbered stage cards in a row joined by arrows (a dashed return arrow when \"cycle\" is true); \"active\" lifts one stage.
 - \"write\", \"box\", \"icon\": hand-drawn text, boxes and icons on the main board; \"code\": a code block.
-- \"screen\" marks underline or circle words on the learner's real screen.";
+- \"screen\" marks highlight, underline, circle, box, bracket, tick, cross, number, annotate (note, sticky note, handwriting) or arrow words, lines and pictures on the learner's real screen; they stay on the page while it scrolls.";
 
 fn clip(t: &str, n: usize) -> String {
     if t.chars().count() <= n {
@@ -559,7 +559,7 @@ async fn judge(cfg: &ModelsConfig, model_id: &str, prompt: &str) -> Value {
     };
     // Reasoning judges can spend 4,000+ tokens thinking before the JSON; at a
     // 6,000 cap one of them ran out on 11 of 62 calls. Only used tokens are paid.
-    let req = Req { system: vec![part(RUBRIC, false)], messages: vec![Msg { role: "user", parts: vec![part(prompt, false)] }], max_tokens: 16000 };
+    let req = Req { system: vec![part(RUBRIC, false)], messages: vec![Msg { role: "user", parts: vec![part(prompt, false)] }], max_tokens: 16000, web: false };
     let mut cost = 0.0;
     let mut reply = String::new();
     for _attempt in 0..2 {
