@@ -43,6 +43,9 @@ const DOC_WORD_CAP: usize = 6000;
 /// The visible screen text for the lesson being built (see run_lesson).
 static SCREEN: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 
+/// Said before a picture of their screen, so it isn't taken for a circled region.
+const SCREEN_IMAGE_NOTE: &str = "SCREEN IMAGE (not circled: their window as it is now; the numbers in the left gutter are the line numbers of ON SCREEN NOW, and each picture is outlined and tagged F1, F2, ... as in ON SCREEN NOW):";
+
 /// What the screen shows (OCR), for the next prompt's ON SCREEN NOW.
 pub fn set_screen(text: String) {
     *SCREEN.lock() = text;
@@ -540,13 +543,34 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
         // Once the screen read has finished, an empty screen is just empty:
         // asking again only added up to 1.2 s before every answer.
         for _ in 0..if ready { 1 } else { 4 } {
-            screen = native.call("screenText", json!({"limit": 3500}), 800).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+            screen = native.call("screenText", json!({"limit": 4000}), 800).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
             if !screen.trim().is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+    // When the screen shows pictures (a diagram, a chart, a photo), the model
+    // sees them too, with the line numbers beside the text and each picture
+    // tagged, so it can circle a spot inside one. Not when the learner circled
+    // something: that picture is already there.
+    let mut screen_image: Option<(String, String)> = None;
+    let has_pictures = screen.lines().any(|l| l.starts_with("[F"));
+    if has_pictures && session.image.is_none() && state.settings.read().screen_vision {
+        if let Some(native) = state.native.get().cloned() {
+            if let Ok(v) = native.call("screenImage", json!({"maxWidth": 1024}), 1500).await {
+                if let Some(img) = v["image"].as_str().filter(|s| !s.is_empty()) {
+                    screen_image = Some((v["mime"].as_str().unwrap_or("image/jpeg").to_string(), img.to_string()));
+                }
+            }
+        }
+    }
+    let screen_parts = |parts: &mut Vec<llm::Part>| {
+        if let Some((mime, data)) = &screen_image {
+            parts.push(part(SCREEN_IMAGE_NOTE.to_string(), false));
+            parts.push(llm::image_part(mime, data));
+        }
+    };
     // What they said against what is on screen: a likely mishearing ("SSRF"
     // said, "SSR" shown) is flagged so the model asks instead of guessing.
     let heard = if mode == "question" { args.question.clone() } else { args.focus.clone() }.unwrap_or_default();
@@ -573,6 +597,7 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
         if let Some((mime, data)) = &session.image {
             first.push(llm::image_part(mime, data));
         }
+        screen_parts(&mut first);
         first.push(part(b0, false));
         vec![
             Msg { role: "user", parts: first },
@@ -585,6 +610,7 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
         if let Some((mime, data)) = &session.image {
             parts.push(llm::image_part(mime, data));
         }
+        screen_parts(&mut parts);
         parts.push(part(b, false));
         vec![Msg { role: "user", parts }]
     };

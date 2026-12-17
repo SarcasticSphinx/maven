@@ -501,6 +501,23 @@ export function writeLabel(pen: Pen, layer: SVGElement, text: string, cx: number
   return g;
 }
 
+/** Symbols the handwriting font doesn't have, written out the way a person would. */
+const SPELL: Record<string, string> = {
+  "→": "->", "←": "<-", "↔": "<->", "⇒": "=>", "⇐": "<=", "≈": "~", "≤": "<=", "≥": ">=", "≠": "!=", "×": "x", "÷": "/",
+  "−": "-", "–": "-", "—": "-", "…": "...", "·": "*", "•": "*", "±": "+/-", "√": "sqrt", "∞": "inf", "π": "pi",
+  "θ": "theta", "α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "Δ": "delta", "λ": "lambda", "μ": "mu",
+  "σ": "sigma", "Σ": "sum", "∑": "sum", "∫": "integral", "²": "^2", "³": "^3", "°": " deg", "“": '"', "”": '"', "‘": "'", "’": "'",
+};
+
+/** Text the handwriting can write: symbols it lacks are spelled out (an arrow as "->"). */
+export function inkable(text: string): string {
+  const f = font as unknown as { hasChar?: (c: string) => boolean } | null;
+  if (!f?.hasChar) return text;
+  let out = "";
+  for (const ch of text) out += f.hasChar(ch) ? ch : (SPELL[ch] ?? ch);
+  return out;
+}
+
 /** Width of a handwritten label, for layout. */
 export function labelWidth(text: string, size: number) {
   return font ? font.getAdvanceWidth(text, size, PLAIN) : text.length * size * 0.5;

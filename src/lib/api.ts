@@ -60,12 +60,24 @@ export type Model3DObject = {
   opacity?: number;
 };
 
+/** A mark on the learner's real screen (see core.txt, SCREEN). Points at a line
+ *  of ON SCREEN NOW by number, words in it by quoting them, or a picture. */
 export type ScreenAction = {
   type: string;
+  line?: number;
+  lines?: [number, number];
   text?: string;
+  figure?: number;
+  /** A spot inside the picture, as fractions of its width and height. */
+  at?: [number, number];
+  size?: number;
+  to_line?: number;
   to_text?: string;
+  to_figure?: number;
   label?: string;
   color?: string;
+  /** The number on a "number" mark. */
+  n?: number;
 };
 
 export type Step = {
@@ -111,6 +123,8 @@ export type Settings = {
   cursor_color: string;
   /** Lessons may search the web when a question needs fresh facts. */
   web_search?: boolean;
+  /** A small picture of the screen goes with a question when it shows pictures, so Maven can mark inside them. */
+  screen_vision?: boolean;
 };
 
 export type ModelDef = {

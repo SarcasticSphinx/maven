@@ -6,8 +6,11 @@ if [ "$(uname)" != "Darwin" ]; then echo "no Swift helper to build on $(uname)";
 cd "$(dirname "$0")/.."
 TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
 mkdir -p src-tauri/binaries
+# main.swift is the entry point; the other files (screen.swift: the page and
+# the marks on it) are compiled in with it.
 swiftc -O -target arm64-apple-macos14.0 \
   -framework AppKit -framework ApplicationServices -framework AVFoundation \
+  -framework CoreMedia -framework CoreText -framework CoreVideo \
   -framework PDFKit -framework ScreenCaptureKit -framework Vision -framework Speech \
-  src-tauri/helper/main.swift -o "src-tauri/binaries/maven-native-$TRIPLE"
+  src-tauri/helper/*.swift -o "src-tauri/binaries/maven-native-$TRIPLE"
 echo "built src-tauri/binaries/maven-native-$TRIPLE"

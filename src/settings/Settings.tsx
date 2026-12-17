@@ -497,7 +497,10 @@ function General({ s, save }: { s: Settings; save: (s: Settings) => void }) {
         <button onClick={() => save({ ...s, denylist: deny.split("\n").map((x) => x.trim()).filter(Boolean) })}>Save denylist</button>
       </motion.div>
       <Switch on={s.annotations} onChange={(v) => save({ ...s, annotations: v })}>
-        Screen annotations — let Maven highlight, box and draw arrows on your screen
+        Screen marks — Maven highlights, circles, writes notes and sticks notes on your screen, and they stay on the words as you scroll
+      </Switch>
+      <Switch on={s.screen_vision ?? true} onChange={(v) => save({ ...s, screen_vision: v })}>
+        Look at pictures on screen — when a page has diagrams or charts, a small picture of it goes with your question so Maven can mark inside them
       </Switch>
       <motion.div variants={rise} className="field">
         <label>

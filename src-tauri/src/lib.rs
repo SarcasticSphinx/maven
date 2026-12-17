@@ -1169,7 +1169,7 @@ async fn clear_annotations_inner(app: &AppHandle) {
         let _ = state.ext.request("clear", json!({}), 300).await;
     }
     if let Some(n) = state.native.get() {
-        let _ = n.call("watchScroll", json!({"on": false}), 300).await;
+        let _ = n.call("track", json!({"on": false}), 300).await;
     }
 }
 
@@ -1204,6 +1204,21 @@ async fn close_board(app: AppHandle, keep_marks: Option<bool>) {
     }
     if !keep {
         clear_annotations_inner(&app).await;
+    } else {
+        // They stay pinned to the page a while longer, then clear themselves
+        // (unless a new lesson has drawn its own by then).
+        let gen = state.annot_gen.load(Ordering::SeqCst);
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(MARKS_LINGER_S)).await;
+            let st = app2.state::<AppState>();
+            if st.annot_gen.load(Ordering::SeqCst) == gen && st.session.lock().is_none() {
+                clear_annotations_inner(&app2).await;
+                if let Some(n) = st.native.get() {
+                    let _ = n.call("clearOcr", json!({}), 300).await;
+                }
+            }
+        });
     }
     let _ = app.global_shortcut().unregister(esc_shortcut());
     sheets::BOARD_SHOWN.store(false, Ordering::SeqCst);
@@ -1268,6 +1283,40 @@ async fn native_call(state: tauri::State<'_, AppState>, cmd: String, mut args: V
     state.native().call(&cmd, args, 5000).await.map_err(|e| e.to_string())
 }
 
+/// How long marks stay on the page after a lesson that ended on its own closes its board.
+const MARKS_LINGER_S: u64 = 90;
+
+/// The marks the screen layer draws, by the names the model may use for them.
+fn mark_kind(t: &str) -> &'static str {
+    match t.trim().to_lowercase().replace(['-', '_'], " ").as_str() {
+        "highlight" | "highlighter" | "marker" => "highlight",
+        "underline" | "double underline" => "underline",
+        "circle" | "ring" | "ellipse" | "loop" => "circle",
+        "box" | "rect" | "rectangle" | "frame" => "box",
+        "strike" | "strikethrough" | "strike through" | "cross out" | "crossout" => "strike",
+        "bracket" | "brace" | "margin" => "bracket",
+        "arrow" | "point" | "pointer" => "arrow",
+        "note" | "margin note" | "comment" => "note",
+        "sticky" | "sticky note" | "postit" | "post it" => "sticky",
+        "write" | "handwrite" | "handwriting" | "text" | "annotate" => "write",
+        "tick" | "check" | "checkmark" | "correct" | "right" => "tick",
+        "cross" | "x" | "wrong" => "cross",
+        "number" | "step" | "badge" => "number",
+        "clear" => "clear",
+        _ => "underline",
+    }
+}
+
+/// What a mark points at (or, with `to` = "to_", where its arrow goes), for the helper's locate2.
+fn mark_anchor(a: &Value, to: &str) -> Value {
+    let get = |k: &str| a.get(format!("{to}{k}")).cloned().unwrap_or(Value::Null);
+    let (line, lines, text, figure) = (get("line"), get("lines"), get("text"), get("figure"));
+    if line.is_null() && lines.is_null() && figure.is_null() && text.as_str().map_or(true, |t| t.trim().is_empty()) {
+        return Value::Null;
+    }
+    json!({"line": line, "lines": lines, "text": text, "figure": figure})
+}
+
 #[tauri::command]
 async fn annotate(app: AppHandle, actions: Vec<Value>) -> Result<Value, String> {
     let state = app.state::<AppState>();
@@ -1275,50 +1324,65 @@ async fn annotate(app: AppHandle, actions: Vec<Value>) -> Result<Value, String> 
         return Ok(json!({"drawn": 0}));
     }
     let Some(_session) = state.session.lock().clone() else { return Ok(json!({"drawn": 0})) };
-    // No highlighter: a highlight request is drawn as an underline instead.
-    let actions: Vec<Value> = actions
+    let mut actions: Vec<Value> = actions
         .into_iter()
-        .take(6)
+        .filter(|a| a.is_object())
+        .take(8)
         .map(|mut a| {
-            if a["type"] == "highlight" {
-                a["type"] = json!("underline");
-            }
+            a["type"] = json!(mark_kind(a["type"].as_str().unwrap_or("")));
             a
         })
         .collect();
-    let gen = state.annot_gen.fetch_add(1, Ordering::SeqCst) + 1;
-
     if actions.iter().any(|a| a["type"] == "clear") {
         clear_annotations_inner(&app).await;
     }
-    let actions: Vec<Value> = actions.into_iter().filter(|a| a["type"] != "clear").collect();
+    actions.retain(|a| a["type"] != "clear");
     if actions.is_empty() {
         return Ok(json!({"drawn": 0}));
     }
+    let gen = state.annot_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
-    // Wait briefly for the background OCR pass if it is still running.
+    // Wait briefly for the background screen read if it is still running.
     for _ in 0..30 {
         if state.ocr_ready.load(Ordering::SeqCst) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let mut texts: Vec<String> = vec![];
+    // Two anchors a mark: what it marks, and where its arrow points (or null).
+    let mut anchors = vec![];
     for a in &actions {
-        texts.push(a["text"].as_str().unwrap_or("").to_string());
-        texts.push(a["to_text"].as_str().unwrap_or("").to_string());
+        anchors.push(mark_anchor(a, ""));
+        anchors.push(mark_anchor(a, "to_"));
     }
-    let rects = state.native().call("locate", json!({"texts": texts}), 3000).await.unwrap_or(Value::Null);
+    let asks: Vec<Value> = anchors.iter().map(|a| if a.is_null() { json!({}) } else { a.clone() }).collect();
+    let found = state.native().call("locate2", json!({"anchors": asks}), 3000).await.unwrap_or(Value::Null);
+    let results = found["results"].as_array().cloned().unwrap_or_default();
+    let result = |i: usize| if anchors[i].is_null() { Value::Null } else { results.get(i).cloned().unwrap_or(Value::Null) };
+
     let mut shapes = vec![];
-    let mut missed = vec![];
+    let mut pins = vec![];
+    let mut missed = 0;
     for (i, a) in actions.iter().enumerate() {
-        let from = rects.get(i * 2).cloned().unwrap_or(Value::Null);
-        let to = rects.get(i * 2 + 1).cloned().unwrap_or(Value::Null);
-        if from.as_array().map(|r| r.is_empty()).unwrap_or(true) {
-            missed.push(a.clone()); // not found on screen
+        let from = result(i * 2);
+        let to = result(i * 2 + 1);
+        // A sticky note may stand on its own; everything else marks something
+        // that is really there, or isn't drawn at all (no guessing).
+        if from.is_null() && a["type"] != "sticky" {
+            missed += 1;
             continue;
         }
-        shapes.push(json!({"type": a["type"], "rects": from, "to": to, "label": a["label"], "color": a["color"]}));
+        let id = format!("m{gen}-{i}");
+        shapes.push(json!({
+            "id": id, "type": a["type"], "label": a["label"], "color": a["color"], "at": a["at"], "size": a["size"], "n": a["n"],
+            "rects": from["rects"], "lineRects": from["lineRects"], "figure": from["figure"],
+            "to": to["rects"], "toLines": to["lineRects"],
+        }));
+        for (pin, r) in [(id.clone(), &from), (format!("{id}:to"), &to)] {
+            if !r.is_null() {
+                pins.push(json!({"id": pin, "text": r["quote"], "rects": r["rects"], "figure": r["how"] == "figure"}));
+            }
+        }
     }
     let drawn = shapes.len() as u64;
     if drawn > 0 {
@@ -1327,22 +1391,16 @@ async fn annotate(app: AppHandle, actions: Vec<Value>) -> Result<Value, String> 
                 order_front(&w);
             }
         }
-        let _ = app.emit("overlay:draw", json!({"shapes": shapes}));
-        let _ = state.native().call("watchScroll", json!({"on": true}), 300).await;
+        let _ = app.emit(
+            "overlay:draw",
+            json!({"gen": gen, "shapes": shapes, "obstacles": found["obstacles"], "figures": found["figures"],
+                   "area": found["area"], "delta": found["delta"], "background": found["background"]}),
+        );
+        // Pinned to the page: they ride along when it scrolls, and stay until
+        // the lesson ends or Maven clears them.
+        let _ = state.native().call("track", json!({"on": true, "anchors": pins}), 600).await;
     }
-    // Quotes not found on screen are simply not marked: no guessing, and no
-    // marks inside parts of the page you can't see.
-    let _ = missed;
-
-    // Auto-clear after 60 s unless something newer was drawn.
-    let app2 = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        if app2.state::<AppState>().annot_gen.load(Ordering::SeqCst) == gen {
-            clear_annotations_inner(&app2).await;
-        }
-    });
-    Ok(json!({"drawn": drawn}))
+    Ok(json!({"drawn": drawn, "missed": missed}))
 }
 
 #[tauri::command]
@@ -2126,7 +2184,15 @@ pub fn run() {
                             let _ = tx.send((ev["text"].as_str().unwrap_or("").to_string(), ev["reason"].as_str().unwrap_or("").to_string()));
                         }
                         let _ = h2.emit("native", ev);
-                    } else if ev["event"] == "scroll" {
+                    } else if ev["event"] == "track" {
+                        // Where the page is now: marks move with it (or hide while it can't be followed).
+                        let _ = h2.emit("overlay:track", ev);
+                    } else if ev["event"] == "trackMarks" {
+                        // A read after scrolling found marks moved, gone or back.
+                        let _ = h2.emit("overlay:marks", ev);
+                    } else if ev["event"] == "scroll" || ev["event"] == "pageReset" {
+                        // Scrolled where the page can't be followed, or another page was
+                        // read: marks would point at the wrong thing now.
                         let h3 = h2.clone();
                         tauri::async_runtime::spawn(async move { clear_annotations_inner(&h3).await });
                     } else {

@@ -39,7 +39,8 @@ pub fn ensure() -> Result<()> {
             fs::write(p, body)?;
         }
     }
-    refresh_core_prompt(include_str!("../defaults/core.txt"))?;
+    refresh_prompt("core", include_str!("../defaults/core.txt"))?;
+    refresh_prompt("block_b", include_str!("../defaults/block_b.txt"))?;
     for name in ["knowledge.jsonl", "usage.jsonl"] {
         let p = path(name);
         if !p.exists() {
@@ -79,14 +80,14 @@ fn fingerprint(s: &str) -> String {
     format!("{h:016x}")
 }
 
-/// Keep ~/Maven/prompts/core.txt in step with the app's own prompt unless
-/// you've edited it. `.core.seed` remembers which default was last written:
-/// an untouched copy is replaced by a newer default; an edited one is kept.
-/// A copy from before this marker existed is saved as core.before-update.txt
-/// and replaced once, so older installs get the new prompt.
-fn refresh_core_prompt(default: &str) -> Result<()> {
-    let live = path("prompts/core.txt");
-    let seed = path("prompts/.core.seed");
+/// Keep ~/Maven/prompts/<name>.txt (core, block_b) in step with the app's own
+/// prompt unless you've edited it. `.<name>.seed` remembers which default was
+/// last written: an untouched copy is replaced by a newer default; an edited
+/// one is kept. A copy from before this marker existed is saved as
+/// <name>.before-update.txt and replaced once, so older installs get the new prompt.
+fn refresh_prompt(name: &str, default: &str) -> Result<()> {
+    let live = path(&format!("prompts/{name}.txt"));
+    let seed = path(&format!("prompts/.{name}.seed"));
     let want = fingerprint(default);
     let current = fs::read_to_string(&live).unwrap_or_default();
     let marked = fs::read_to_string(&seed).ok().map(|s| s.trim().to_string());
@@ -95,7 +96,7 @@ fn refresh_core_prompt(default: &str) -> Result<()> {
         Some(m) => fingerprint(&current) == *m,              // untouched older default: update
         None => {
             if !current.is_empty() && current != default {
-                fs::write(path("prompts/core.before-update.txt"), &current)?;
+                fs::write(path(&format!("prompts/{name}.before-update.txt")), &current)?;
             }
             true
         }
@@ -240,6 +241,9 @@ pub struct Settings {
     pub cursor_color: String,
     /// Lessons may search the web when a question needs fresh or checkable facts.
     pub web_search: bool,
+    /// When the screen shows pictures (diagrams, charts), a small picture of it
+    /// goes with the question so Maven can mark inside them.
+    pub screen_vision: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -271,6 +275,7 @@ impl Default for Settings {
             barge_in: true,
             cursor_color: "#F24822".into(),
             web_search: true,
+            screen_vision: true,
         }
     }
 }

@@ -737,28 +737,67 @@ BOARD
 - The learner can click anything you draw to ask about it, so every item
   should be something worth asking about.
 
-SCREEN (marking up their real screen)
-- Mark up is required, not optional. Whenever a step talks about something
-  that is visible on their screen (it appears in ON SCREEN NOW), that step
-  must point at it, the way a teacher taps the page:
-  underline the key words, box (circle) the important part, draw an arrow
-  connecting two related things (cause and effect, a term and where it is
-  used, a problem and its fix), or write a short note beside it.
-  Say what you marked ("the line I just underlined", "follow the arrow").
-- Quote ONLY words copied exactly from ON SCREEN NOW: 2-8 consecutive words,
-  same spelling and order, short enough to sit on one line. If what you're
-  talking about is not in ON SCREEN NOW (scrolled away, or a general
-  question), do NOT mark the screen; mark the board instead (circle,
-  underline, check, cross, arrow on the board items) so it is still pointed at.
-- Up to 4 marks per step and 12 per lesson, building up as you go. Use
-  colours by role (red = the risk, green = the fix, blue = the idea) and say
-  which is which.
-- Actions: {"type":"underline","text":"exact quote","color":"blue"},
-  {"type":"box","text":"exact quote","color":"red"},
-  {"type":"arrow","text":"from quote","to_text":"to quote","label":"2-3 words"},
-  {"type":"note","text":"near quote","label":"6 words max"}, {"type":"clear"}
-  There is no highlighter.
-- Only send {"type":"clear"} when you move to a different part of the page.
+SCREEN (marking up their real screen, like a teacher with a pen)
+- Marking up is required, not optional. Whenever a step talks about
+  something visible on their screen (it is in ON SCREEN NOW), that step must
+  point at it, the way a teacher marks the student's own sheet: highlight
+  the key phrase, circle the one word that matters, underline a line, put a
+  bracket beside a paragraph, number the steps, tick the right answer and
+  cross the wrong one, write a short note in the margin or stick a sticky
+  note on it, draw an arrow from a cause to its effect.
+  Say what you marked ("the line I just circled", "follow the arrow").
+- ON SCREEN NOW lists each visible line as "[n] text" (paragraphs are
+  separated by blank lines) and each picture as "[Fn] picture ...". Point
+  with these:
+  "line": n           one whole line
+  "lines": [a, b]     lines a to b (a paragraph, a code block, a list)
+  "text": "words"     exact words, 1-8 copied from ON SCREEN NOW, same
+                      spelling and order; add "line": n so the right copy
+                      is found when the words repeat
+  "figure": n         picture Fn; add "at": [x, y] (0-1 across and down
+                      the picture) and "size" (0-1) to circle one spot in it,
+                      read off the SCREEN IMAGE when one is attached
+  Never mark what is not in ON SCREEN NOW (scrolled away, or a general
+  question): mark the board instead, so it is still pointed at.
+- Kinds ("type"):
+  highlight  marker over the words that matter most (the default for a key
+             phrase or definition)
+  underline  a pen line under words or a line
+  circle     a loop round one word, number or symbol (or a spot in a picture)
+  box        a frame round a formula, a code line, a figure or a result
+  strike     a line through something wrong or outdated
+  bracket    a brace beside "lines": [a, b], with an optional "label"
+  tick / cross  right or wrong, drawn after the line
+  number     a circled step number ("n": 1, 2, 3...) beside a line
+  write      a few words handwritten right after or above the words
+             ("label", 6 words max): a value, a correction, "= 20"
+  note       a margin note with a dotted line to the words ("label", 8 words
+             max)
+  sticky     a sticky note stuck beside it ("label", 12 words max) for the
+             one thing to remember
+  arrow      from the words to "to_text" / "to_line" / "to_figure", with an
+             optional "label" (2-3 words); without a target it points at the
+             words from the margin
+  clear      wipes your marks
+- Colours ("color"), by role, and say which is which: yellow (marker for the
+  key idea, the default), red = the mistake or the risk, green = the fix or
+  the right answer, blue = a definition or the idea, purple = a link
+  between two things.
+- Up to 4 marks per step and about 12 per lesson, building up as you go: a
+  teacher adds to the page, never redraws it. Marks stay on the page as the
+  learner scrolls; send {"type":"clear"} only when you move on to a
+  different part of the page.
+- Examples:
+  {"type":"highlight","text":"finds a target value","line":3}
+  {"type":"circle","text":"log2 n","line":6,"color":"red"}
+  {"type":"bracket","lines":[12,14],"label":"the loop","color":"blue"}
+  {"type":"number","line":12,"n":1}
+  {"type":"arrow","text":"mid","line":13,"to_figure":1,"label":"this one"}
+  {"type":"circle","figure":1,"at":[0.55,0.4],"size":0.1,"color":"red"}
+  {"type":"sticky","line":21,"label":"log2 of a million is about 20"}
+- A SCREEN IMAGE, when attached, is their window as it is now (not a
+  circled region): use it to see pictures, charts and layout, and to aim
+  "at" inside a picture.
 
 ASK (MODE: ASK)
 - The learner pressed the shortcut and simply asked something out loud

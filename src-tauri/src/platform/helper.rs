@@ -70,7 +70,13 @@ impl Local {
             "outputRoute" => json!({"headphones": false, "name": ""}),
             "lassoTrack" => json!(false),
             "locate" => json!([]),
-            "activate" | "clearOcr" | "setVoiceWords" | "watchScroll" | "listenUpdate" | "stopListen" => json!(true),
+            // The screen isn't read here yet, so nothing can be marked or followed.
+            "locate2" => {
+                let n = args["anchors"].as_array().map_or(0, |a| a.len());
+                json!({"results": vec![Value::Null; n], "obstacles": [], "figures": [], "area": null, "delta": {"x": 0, "y": 0}})
+            }
+            "screenImage" => Value::Null,
+            "activate" | "clearOcr" | "setVoiceWords" | "watchScroll" | "track" | "listenUpdate" | "stopListen" => json!(true),
             "listen" => return Err(format!("Listening isn't available on {} yet", Os::NAME)),
             _ => return Err(format!("{cmd} isn't available on {} yet", Os::NAME)),
         })

@@ -1,9 +1,11 @@
 // The screen layer: one transparent, always-on-top window per display.
 //
-// 1) Marks: Maven points at things on your real screen while it teaches.
-//    Shapes arrive in global screen points and are drawn live with the same pen
-//    as the board: a phrase is underlined, circled or boxed, an underline
-//    is traced, an arrow is drawn shaft first, a note is hand-written.
+// 1) Marks: Maven marks up your real screen while it teaches, like a teacher
+//    with a pen on the page: highlighter, underline, circle, box, brackets,
+//    ticks, numbers, margin notes, sticky notes, handwriting and arrows (see
+//    marks.ts). They are pinned to the page: as it scrolls they ride along
+//    with it (the helper follows the window), and they stay until the lesson
+//    ends or Maven clears them.
 // 2) Lasso (Ctrl+Option): the screen becomes a canvas. A glowing dot follows
 //    the pointer and leaves a short fading trail while you circle something.
 //    No selection outline. Let go and Maven captures what you circled.
@@ -11,10 +13,8 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import rough from "roughjs";
 import { api, on } from "../lib/api";
-import { Pen, drawGroup, finishAll, labelWidth, makeTip, stroke, writeLabel } from "../board/pen";
-
-type Rect = { x: number; y: number; w: number; h: number };
-type Shape = { type: string; rects: Rect[]; to?: Rect[]; label?: string; color?: string };
+import { Pen, drawGroup, finishAll, labelWidth, makeTip, writeLabel } from "../board/pen";
+import { type DrawMsg, Marks, type MarksNews, type Rect, type TrackMsg } from "./marks";
 
 const ACCENT = "#d97757";
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -69,6 +69,7 @@ document.body.append(dim, wiresSvg, svg, trail, glow, dot);
 
 const pen = new Pen();
 pen.tip = makeTip(svg, { label: "Maven", color: ACCENT });
+const marks = new Marks(svg as SVGSVGElement, pen.tip, pen);
 
 // ---------------------------------------------------------------- your cursor colour
 
@@ -96,64 +97,17 @@ void refreshOrigin();
 // ---------------------------------------------------------------- marks
 
 const local = (r: Rect): Rect => ({ x: r.x - origin.x, y: r.y - origin.y, w: r.w, h: r.h });
-const union = (rs: Rect[]): Rect => {
-  const x = Math.min(...rs.map((r) => r.x));
-  const y = Math.min(...rs.map((r) => r.y));
-  return { x, y, w: Math.max(...rs.map((r) => r.x + r.w)) - x, h: Math.max(...rs.map((r) => r.y + r.h)) - y };
-};
 
-function draw(shapes: Shape[]) {
-  const rc = rough.svg(svg);
-  for (const raw of shapes) {
-    const s = raw.type === "highlight" ? { ...raw, type: "underline" } : raw; // no highlighter, ever
-    const rects = (s.rects ?? []).map(local);
-    if (!rects.length) continue;
-    const u = union(rects);
-    const o = { roughness: 1.1, bowing: 1, strokeWidth: 2.6, stroke: ACCENT };
-    const g = document.createElementNS(SVGNS, "g");
-    svg.insertBefore(g, pen.tip);
-    if (s.type === "underline") {
-      for (const r of rects) g.appendChild(rc.line(r.x, r.y + r.h + 3, r.x + r.w, r.y + r.h + 5, o));
-      drawGroup(pen, g, ACCENT);
-    } else if (s.type === "box") {
-      g.appendChild(rc.ellipse(u.x + u.w / 2, u.y + u.h / 2, u.w + 36, u.h + 24, o));
-      drawGroup(pen, g, ACCENT);
-    } else if (s.type === "note") {
-      // Written just above the end of the phrase, with a little hook down to it.
-      const lw = labelWidth(s.label ?? "", 18);
-      const cx = Math.min(innerWidth - lw / 2 - 12, Math.max(lw / 2 + 12, u.x + u.w - lw / 2 + 10));
-      const cy = Math.max(16, u.y - 22);
-      g.appendChild(rc.curve([[cx - lw / 2 + 6, cy + 10], [cx - lw / 2 - 4, cy + 18], [u.x + u.w - 6, u.y + 2]], { ...o, strokeWidth: 1.8 }));
-      drawGroup(pen, g, ACCENT);
-      writeLabel(pen, g, s.label ?? "", cx, cy, 18, "#1f1e1d");
-    } else if (s.type === "arrow") {
-      const to = (s.to ?? []).map(local);
-      if (!to.length) {
-        g.appendChild(rc.ellipse(u.x + u.w / 2, u.y + u.h / 2, u.w + 36, u.h + 24, o));
-        drawGroup(pen, g, ACCENT);
-        continue;
-      }
-      const v = union(to);
-      const x1 = u.x + u.w / 2;
-      const y1 = v.y > u.y ? u.y + u.h + 6 : u.y - 6;
-      const x2 = v.x + v.w / 2;
-      const y2 = v.y > u.y ? v.y - 6 : v.y + v.h + 6;
-      const mx = (x1 + x2) / 2 + (y2 - y1) * 0.2;
-      const my = (y1 + y2) / 2 - (x2 - x1) * 0.2;
-      g.appendChild(rc.curve([[x1, y1], [mx, my], [x2, y2]], o));
-      const ang = Math.atan2(y2 - my, x2 - mx);
-      for (const d of [-0.45, 0.45]) g.appendChild(rc.line(x2, y2, x2 - 15 * Math.cos(ang + d), y2 - 15 * Math.sin(ang + d), o));
-      drawGroup(pen, g, ACCENT);
-      if (s.label) writeLabel(pen, g, s.label, mx, my - 14, 18, "#1f1e1d");
-    }
-    pen.pause(120);
-  }
-}
-
-void on<{ shapes: Shape[] }>("overlay:draw", async (p) => {
+void on<DrawMsg>("overlay:draw", async (p) => {
   await refreshOrigin();
-  draw(p.shapes);
+  marks.setOrigin(origin);
+  await marks.draw(p);
 });
+// Where the page is now: the marks move with it, are cut to the part of the
+// window that shows it, and hide where another window covers it.
+void on<TrackMsg>("overlay:track", (t) => marks.track(t));
+// A read after scrolling: a mark moved onto its words, or they're gone, or back.
+void on<MarksNews>("overlay:marks", (n) => marks.news(n));
 // ---------------------------------------------------------------- wires between boards
 
 type Wire = { key: string; a: Rect; b: Rect; text?: string; color?: string };
@@ -212,7 +166,7 @@ void on<{ wires: Wire[]; animate: boolean }>("overlay:wires", async (p) => {
 });
 
 void on("overlay:clear", () => {
-  for (const g of [...svg.children]) if (g !== pen.tip) g.remove();
+  marks.clear();
   pen.reset();
 });
 
