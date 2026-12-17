@@ -559,7 +559,7 @@ async fn judge(cfg: &ModelsConfig, model_id: &str, prompt: &str) -> Value {
     };
     // Reasoning judges can spend 4,000+ tokens thinking before the JSON; at a
     // 6,000 cap one of them ran out on 11 of 62 calls. Only used tokens are paid.
-    let req = Req { system: vec![part(RUBRIC, false)], messages: vec![Msg { role: "user", parts: vec![part(prompt, false)] }], max_tokens: 16000 };
+    let req = Req { system: vec![part(RUBRIC, false)], messages: vec![Msg { role: "user", parts: vec![part(prompt, false)] }], max_tokens: 16000, web: false };
     let mut cost = 0.0;
     let mut reply = String::new();
     for _attempt in 0..2 {

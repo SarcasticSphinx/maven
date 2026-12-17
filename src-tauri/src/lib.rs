@@ -12,11 +12,15 @@ mod llm;
 mod selftest;
 mod evals;
 mod native;
+mod platform;
+mod notes;
+mod pictures;
 mod store;
 mod tts;
 
 use lesson::{LessonArgs, ReadingCtx};
 use native::Native;
+use platform::{make_floating, order_front, Desktop as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -59,39 +63,37 @@ impl AppState {
     }
 }
 
+/// Control + Option on a Mac (reported by the Swift helper), Ctrl + Alt + C
+/// elsewhere (a global shortcut): circle (lasso) or explain the selected text,
+/// per the switch. Held, it is also push to talk. Where circling doesn't work
+/// yet, it always explains the selected text.
+fn on_chord(app: &AppHandle, held_ms: u64) {
+    key_down(held_ms);
+    let h3 = app.clone();
+    let (enabled, text_mode) = {
+        let st = h3.state::<AppState>();
+        let set = st.settings.read();
+        (set.lasso, set.capture_mode == "text" || !platform::Os::HAS_LASSO)
+    };
+    if !enabled {
+    } else if text_mode {
+        tauri::async_runtime::spawn(on_hotkey(h3));
+    } else {
+        tauri::async_runtime::spawn(async move { start_lasso(h3).await });
+    }
+}
+
+/// The chord as a global shortcut where no helper watches the modifier keys.
+#[cfg(not(target_os = "macos"))]
+fn chord_shortcut() -> Shortcut {
+    "Control+Alt+KeyC".parse().unwrap()
+}
+
 fn esc_shortcut() -> Shortcut {
     "Escape".parse().unwrap()
 }
 
-// ---------------------------------------------------------------- windows (macOS behaviour)
-
-/// Float above everything, on every Space, including over full-screen apps,
-/// and don't hide when another app is active.
-fn make_floating(win: &WebviewWindow, level: isize) {
-    let w = win.clone();
-    let _ = win.run_on_main_thread(move || unsafe {
-        if let Ok(ptr) = w.ns_window() {
-            let obj: &objc2::runtime::AnyObject = &*(ptr as *mut objc2::runtime::AnyObject);
-            // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary
-            let behavior: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
-            let _: () = objc2::msg_send![obj, setCollectionBehavior: behavior];
-            let _: () = objc2::msg_send![obj, setLevel: level];
-            let _: () = objc2::msg_send![obj, setHidesOnDeactivate: false];
-        }
-    });
-}
-
-/// Show a window WITHOUT activating MAVEN, so the app you're reading keeps
-/// keyboard focus (orderFrontRegardless instead of makeKeyAndOrderFront).
-fn order_front(win: &WebviewWindow) {
-    let w = win.clone();
-    let _ = win.run_on_main_thread(move || unsafe {
-        if let Ok(ptr) = w.ns_window() {
-            let obj: &objc2::runtime::AnyObject = &*(ptr as *mut objc2::runtime::AnyObject);
-            let _: () = objc2::msg_send![obj, orderFrontRegardless];
-        }
-    });
-}
+// ---------------------------------------------------------------- windows (floating, see platform/)
 
 /// Puts the board beside the pointer at its default size. Returns where the
 /// pointer is relative to the board (points), so the board can grow out of it.
@@ -508,50 +510,10 @@ async fn start_lasso(app: AppHandle) {
     }
 }
 
-/// Hide the Mac's own pointer while circling, so only Maven's coloured arrow
-/// shows. Done from Maven itself (the active app while the circling layer has
-/// focus). The window server only lets an app hide the pointer while it is in
-/// the background after "SetsCursorInBackground" is set on its connection, the
-/// same switch screen-annotation apps use. Hide and show stay balanced, and
-/// macOS shows the pointer again if Maven quits.
+/// Hide the system pointer while circling, so only Maven's coloured arrow
+/// shows (macOS; see platform/macos.rs).
 fn system_cursor(app: &AppHandle, hide: bool) {
-    static HIDDEN: AtomicBool = AtomicBool::new(false);
-    if HIDDEN.swap(hide, Ordering::SeqCst) == hide {
-        return;
-    }
-    let _ = app.run_on_main_thread(move || unsafe {
-        use std::ffi::c_void;
-        #[link(name = "CoreGraphics", kind = "framework")]
-        extern "C" {
-            fn CGMainDisplayID() -> u32;
-            fn CGDisplayHideCursor(display: u32) -> i32;
-            fn CGDisplayShowCursor(display: u32) -> i32;
-        }
-        #[link(name = "CoreFoundation", kind = "framework")]
-        extern "C" {
-            static kCFBooleanTrue: *const c_void;
-        }
-        extern "C" {
-            fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
-        }
-        if hide {
-            const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-            let conn = dlsym(RTLD_DEFAULT, c"_CGSDefaultConnection".as_ptr());
-            let set = dlsym(RTLD_DEFAULT, c"CGSSetConnectionProperty".as_ptr());
-            if !conn.is_null() && !set.is_null() {
-                let conn: extern "C" fn() -> i32 = std::mem::transmute(conn);
-                let set: extern "C" fn(i32, i32, *const c_void, *const c_void) -> i32 = std::mem::transmute(set);
-                if let Some(cls) = objc2::runtime::AnyClass::get(c"NSString") {
-                    let key: *mut objc2::runtime::AnyObject = objc2::msg_send![cls, stringWithUTF8String: c"SetsCursorInBackground".as_ptr()];
-                    let cid = conn();
-                    set(cid, cid, key as *const c_void, kCFBooleanTrue);
-                }
-            }
-            CGDisplayHideCursor(CGMainDisplayID());
-        } else {
-            CGDisplayShowCursor(CGMainDisplayID());
-        }
-    });
+    platform::Os::system_cursor(app, hide)
 }
 
 // ---------------------------------------------------------------- assistant (talk to Maven)
@@ -798,6 +760,32 @@ async fn hide_lasso(app: &AppHandle) {
 /// app you were in is read as context, and its window is OCR'd so the answer
 /// can point at things on your screen when that helps.
 async fn ask_flow(app: &AppHandle, said: String, front: Value) {
+    // Small talk skips the screen reading and the teaching prompt: a small fast
+    // model answers, and hands it back here (read_context, then a lesson) if
+    // it needs teaching after all.
+    if visualize_request(&said).is_none() && harness::lane(&said) != harness::Lane::Teach {
+        let _ = app.emit_to(
+            "board",
+            "board:open",
+            json!({"phase": "context", "selection": "", "app": front["name"], "method": "voice", "question": said}),
+        );
+        start_lesson_inner(app, LessonArgs { mode: "chat".into(), focus: Some(said), front: Some(front), ..Default::default() });
+        return;
+    }
+    let selection = read_context(app, &front).await;
+    let _ = app.emit_to(
+        "board",
+        "board:open",
+        json!({"phase": "context", "selection": selection, "app": front["name"], "method": "voice", "question": said}),
+    );
+    let mode = if visualize_request(&said).is_some() { "visualize" } else { "ask" };
+    start_lesson_inner(app, LessonArgs { mode: mode.into(), focus: Some(said), ..Default::default() });
+}
+
+/// Read the app they were in for a spoken question: its text becomes the
+/// lesson's session, and its window is OCR'd in the background so the answer
+/// can point at things on screen. Returns the selected text.
+pub(crate) async fn read_context(app: &AppHandle, front: &Value) -> String {
     let state = app.state::<AppState>();
     let native = state.native();
     let pid = front["pid"].as_i64().unwrap_or(0);
@@ -825,13 +813,7 @@ async fn ask_flow(app: &AppHandle, said: String, front: Value) {
             }
         });
     }
-    let _ = app.emit_to(
-        "board",
-        "board:open",
-        json!({"phase": "context", "selection": selection, "app": front["name"], "method": "voice", "question": said}),
-    );
-    let mode = if visualize_request(&said).is_some() { "visualize" } else { "ask" };
-    start_lesson_inner(app, LessonArgs { mode: mode.into(), focus: Some(said), ..Default::default() });
+    selection
 }
 
 #[derive(serde::Deserialize)]
@@ -1412,13 +1394,19 @@ async fn keep(state: tauri::State<'_, AppState>, args: KeepArgs) -> Result<Strin
     let settings = state.settings.read().clone();
     let dir = store::notes_dir(&settings);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut base = format!("{}-{}", store::today(), store::slug(&args.term));
+    // A term with no letters or digits (empty, or only symbols) still gets a readable name.
+    let term = if args.term.trim().is_empty() { "Kept note".to_string() } else { args.term.trim().to_string() };
+    let topic = match store::slug(&term) {
+        s if s.is_empty() => "note".to_string(),
+        s => s,
+    };
+    let mut base = format!("{}-{}", store::today(), topic);
     let mut n = 2;
     while dir.join(format!("{base}.md")).exists() {
-        base = format!("{}-{}-{n}", store::today(), store::slug(&args.term));
+        base = format!("{}-{}-{n}", store::today(), topic);
         n += 1;
     }
-    let mut md = format!("# {}\n\n", args.term);
+    let mut md = format!("# {}\n\n", term);
     md.push_str(&format!("*Kept {}*", store::today()));
     if !title.is_empty() {
         md.push_str(&format!(" · from **{}**", title));
@@ -1439,7 +1427,7 @@ async fn keep(state: tauri::State<'_, AppState>, args: KeepArgs) -> Result<Strin
             }
             if let (Some(which), Some(dl)) = (args.downloads.as_deref(), dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))) {
                 let _ = std::fs::create_dir_all(&dl);
-                let stem = format!("Maven {} - {}", store::slug(&args.term), which.trim());
+                let stem = format!("Maven {} - {}", topic, which.trim());
                 let mut file = dl.join(format!("{stem}.png"));
                 let mut k = 2;
                 while file.exists() {
@@ -1540,6 +1528,7 @@ async fn test_key(state: tauri::State<'_, AppState>, provider: String) -> Result
         system: vec![llm::part("Reply with the single word: ready", false)],
         messages: vec![llm::Msg { role: "user", parts: vec![llm::part("Ping", false)] }],
         max_tokens: 16,
+        web: false,
     };
     let t0 = Instant::now();
     let mut reply = String::new();
@@ -1583,7 +1572,7 @@ fn orb_sound(state: tauri::State<'_, AppState>) {
     if !path.exists() {
         let _ = std::fs::write(&path, orb_wav());
     }
-    let _ = std::process::Command::new("/usr/bin/afplay").arg("-v").arg("0.35").arg(&path).spawn();
+    platform::Os::play_cue(&path, 0.35);
 }
 
 fn orb_wav() -> Vec<u8> {
@@ -1655,6 +1644,7 @@ async fn benchmark(state: tauri::State<'_, AppState>) -> Result<Vec<Value>, Stri
                 system: vec![llm::part("You are a tutor. Reply with one short spoken sentence.", false)],
                 messages: vec![llm::Msg { role: "user", parts: vec![llm::part("Explain what a TCP handshake is.", false)] }],
                 max_tokens: 60,
+                web: false,
             };
             match llm::stream(&cfg, model, &api_key, &req, |_| {
                 if first.is_none() {
@@ -1728,19 +1718,139 @@ fn open_path(which: String, state: tauri::State<AppState>) {
         "voice-words" => store::path("voice-words.txt"),
         _ => store::root(),
     };
-    let _ = std::process::Command::new("open").arg(p).spawn();
+    platform::open(p);
 }
 
 #[tauri::command]
 fn open_url(url: String) {
     if url.starts_with("https://") || url.starts_with("x-apple.systempreferences:") {
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        platform::open(url);
     }
+}
+
+/// A real picture (Wikipedia / Wikimedia Commons) for a board "image" item.
+#[tauri::command]
+async fn find_picture(query: String) -> Option<pictures::Picture> {
+    pictures::find(&query).await
 }
 
 #[tauri::command]
 fn open_settings_cmd(app: AppHandle, tab: Option<String>) {
     open_settings(&app, tab.as_deref());
+}
+
+// ---------------------------------------------------------------- notes library
+
+fn notes_root(state: &AppState) -> std::path::PathBuf {
+    store::notes_dir(&state.settings.read())
+}
+
+/// The notes library window (one), opened on a page when `path` is given.
+fn open_notes(app: &AppHandle, path: Option<&str>) {
+    if let Some(w) = app.get_webview_window("notes") {
+        if let Some(p) = path {
+            let _ = w.emit("notes:open", json!({"path": p}));
+        }
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
+    }
+    let hash = path.map(|p| format!("#{}", p.replace('%', "%25").replace(' ', "%20").replace('#', "%23"))).unwrap_or_default();
+    let mut b = WebviewWindowBuilder::new(app, "notes", WebviewUrl::App(format!("notes.html{hash}").into()))
+        .title("Maven Notes")
+        .inner_size(1180.0, 780.0)
+        .min_inner_size(760.0, 520.0)
+        // Pages and folders are dragged with HTML5 drag and drop, which the native file-drop handler would swallow on Windows.
+        .disable_drag_drop_handler();
+    #[cfg(target_os = "macos")]
+    {
+        b = b.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+    }
+    if let Ok(w) = b.build() {
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn notes_open(app: AppHandle, path: Option<String>) {
+    open_notes(&app, path.as_deref());
+}
+
+#[tauri::command]
+fn notes_list(state: tauri::State<AppState>) -> Value {
+    notes::list(&notes_root(&state))
+}
+
+#[tauri::command]
+fn notes_read(state: tauri::State<AppState>, path: String) -> Result<String, String> {
+    std::fs::read_to_string(notes::inside(&notes_root(&state), &path)?).map_err(|e| e.to_string())
+}
+
+/// A picture in the library (a board thumbnail, an image a page shows) as a data URL.
+#[tauri::command]
+fn notes_image(state: tauri::State<AppState>, path: String) -> Result<String, String> {
+    use base64::Engine;
+    let p = notes::inside(&notes_root(&state), &path)?;
+    let mime = match p.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        _ => "image/png",
+    };
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+fn notes_write(app: AppHandle, state: tauri::State<AppState>, path: String, content: String) -> Result<(), String> {
+    notes::write_atomic(&notes::inside(&notes_root(&state), &path)?, content.as_bytes())?;
+    let _ = app.emit_to("board", "notes:changed", json!({"path": path}));
+    Ok(())
+}
+
+/// A lesson as it was taught, saved as a revision page (no model is called).
+#[tauri::command]
+fn notes_save_lesson(app: AppHandle, state: tauri::State<AppState>, page: Value, at: Option<String>, png: Option<String>) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = png.as_deref().and_then(|p| p.split(',').nth(1)).and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok());
+    let path = notes::save_lesson(&notes_root(&state), &page, at.as_deref(), bytes.as_deref())?;
+    let _ = app.emit_to("notes", "notes:changed", json!({"path": path}));
+    Ok(path)
+}
+
+#[tauri::command]
+fn notes_rename(app: AppHandle, state: tauri::State<AppState>, from: String, to: String) -> Result<String, String> {
+    let r = notes::rename(&notes_root(&state), &from, &to)?;
+    let _ = app.emit("notes:moved", json!({"from": from, "to": r}));
+    Ok(r)
+}
+
+#[tauri::command]
+fn notes_trash(state: tauri::State<AppState>, path: String) -> Result<(), String> {
+    notes::trash(&notes_root(&state), &path)
+}
+
+#[tauri::command]
+fn notes_new_folder(state: tauri::State<AppState>, parent: String, name: String) -> Result<String, String> {
+    notes::new_folder(&notes_root(&state), &parent, &name)
+}
+
+#[tauri::command]
+fn notes_new_page(state: tauri::State<AppState>, parent: String, title: String) -> Result<String, String> {
+    notes::new_page(&notes_root(&state), &parent, &title)
+}
+
+/// Show a page or folder in Finder.
+#[tauri::command]
+fn notes_reveal(state: tauri::State<AppState>, path: String) -> Result<(), String> {
+    let p = notes::inside(&notes_root(&state), &path)?;
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(&p).spawn();
+    #[cfg(not(target_os = "macos"))]
+    let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(p.parent().unwrap_or(&p)).spawn();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1880,6 +1990,11 @@ pub fn run() {
         let out = args.get(i + 1).cloned().unwrap_or_else(|| store::path("logs/live-test.json").to_string_lossy().into_owned());
         std::process::exit(selftest::run(&out));
     }
+    // `Maven --chat-test [report.json]`: how fast small talk is answered.
+    if let Some(i) = args.iter().position(|a| a == "--chat-test") {
+        let out = args.get(i + 1).cloned().unwrap_or_else(|| store::path("logs/chat-test.json").to_string_lossy().into_owned());
+        std::process::exit(selftest::chat_run(&out));
+    }
     // `Maven --eval <questions.json> [out-dir]`: the lesson eval (see evals.rs).
     if let Some(i) = args.iter().position(|a| a == "--eval") {
         let questions = args.get(i + 1).cloned().unwrap_or_default();
@@ -1915,6 +2030,15 @@ pub fn run() {
                         }
                         return;
                     }
+                    #[cfg(not(target_os = "macos"))]
+                    if *shortcut == chord_shortcut() {
+                        if event.state == ShortcutState::Released {
+                            key_up(app);
+                        } else {
+                            on_chord(app, 0);
+                        }
+                        return;
+                    }
                     // Hold the hotkey to talk for as long as it's down; let go to send.
                     if event.state == ShortcutState::Released {
                         key_up(app);
@@ -1946,15 +2070,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_lesson, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheet_label, lesson_live, close_sheets, set_wires, hide_main_board, native_call, annotate,
             clear_annotations, keep, get_settings, save_settings, get_models, key_status, set_key,
-            spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url,
+            spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url, find_picture,
             open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,
             learning_check, propose_line, append_profile_line, start_interview, test_key,
-            grow_board, island_panel, island_closed, island_collapse, island_info, orb_sound, lasso_done, lasso_cancel, lasso_log
+            grow_board, notes_open, notes_list, notes_read, notes_image, notes_write, notes_save_lesson, notes_rename, notes_trash, notes_new_folder, notes_new_page, notes_reveal, island_panel, island_closed, island_collapse, island_info, orb_sound, lasso_done, lasso_cancel, lasso_log
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory); // menu-bar app, no Dock icon
 
+            eprintln!("[maven] starting on {}", platform::Os::NAME);
             let handle = app.handle().clone();
             let h2 = handle.clone();
             let native = tauri::async_runtime::block_on(async move {
@@ -1984,21 +2109,8 @@ pub fn run() {
                     } else if ev["event"] == "chord_up" {
                         key_up(&h2);
                     } else if ev["event"] == "chord" {
-                        // Control + Option: circle (lasso) or explain the selected text, per the switch.
                         // The helper reports it after a quarter second held; held, it is also push to talk.
-                        key_down(250);
-                        let h3 = h2.clone();
-                        let (enabled, text_mode) = {
-                            let st = h3.state::<AppState>();
-                            let set = st.settings.read();
-                            (set.lasso, set.capture_mode == "text")
-                        };
-                        if !enabled {
-                        } else if text_mode {
-                            tauri::async_runtime::spawn(on_hotkey(h3));
-                        } else {
-                            tauri::async_runtime::spawn(async move { start_lasso(h3).await });
-                        }
+                        on_chord(&h2, 250);
                     } else if ev["event"] == "listen_partial" {
                         let mine = ev["sid"].as_str() == Some(LISTEN_SID.lock().as_str());
                         if mine {
@@ -2036,7 +2148,7 @@ pub fn run() {
             tauri::async_runtime::block_on(async move { ext.start() });
 
             create_windows(&handle)?;
-            if let Err(e) = island::create(&handle, make_floating) {
+            if let Err(e) = island::create(&handle) {
                 eprintln!("[maven] notch island unavailable: {e}");
             }
 
@@ -2044,19 +2156,27 @@ pub fn run() {
                 eprintln!("[maven] {e}; falling back to Ctrl+Alt+Space");
                 let _ = register_hotkey(&handle, "Control+Alt+Space");
             }
+            #[cfg(not(target_os = "macos"))]
+            if let Err(e) = handle.global_shortcut().register(chord_shortcut()) {
+                eprintln!("[maven] chord shortcut unavailable: {e}");
+            }
 
             // Tray / menu bar.
+            #[cfg(target_os = "macos")]
             let hk = settings.hotkey.replace("Alt", "⌥").replace("Control", "⌃").replace("Shift", "⇧").replace("Super", "⌘").replace("+", "");
-            let explain = MenuItem::with_id(app, "about", format!("Maven: Control + Option to circle, {hk} for selected text"), false, None::<&str>)?;
+            #[cfg(not(target_os = "macos"))]
+            let hk = settings.hotkey.replace("Control", "Ctrl").replace("+", " + ");
+            let explain = MenuItem::with_id(app, "about", format!("Maven: {} to circle, {hk} for selected text", platform::Os::CHORD_LABEL), false, None::<&str>)?;
             let spend = MenuItem::with_id(app, "spend", format!("This month: ${:.2} of ${:.2}", store::month_spend(), settings.monthly_cap), false, None::<&str>)?;
             let settings_i = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
             let interview = MenuItem::with_id(app, "interview", "Run onboarding interview", true, None::<&str>)?;
+            let notes_i = MenuItem::with_id(app, "notes", "Notes library…", true, Some("CmdOrCtrl+Shift+N"))?;
             let folder = MenuItem::with_id(app, "folder", "Open ~/Maven folder", true, None::<&str>)?;
             let perms = MenuItem::with_id(app, "perms", "Check permissions…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Maven", true, Some("CmdOrCtrl+Q"))?;
             let sep = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&explain, &spend, &sep, &settings_i, &interview, &perms, &folder, &sep2, &quit])?;
+            let menu = Menu::with_items(app, &[&explain, &spend, &sep, &notes_i, &settings_i, &interview, &perms, &folder, &sep2, &quit])?;
             let spend_item = spend.clone();
             TrayIconBuilder::with_id("maven")
                 .icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?)
@@ -2065,10 +2185,11 @@ pub fn run() {
                 .menu(&menu)
                 .on_menu_event(move |app, ev| match ev.id().as_ref() {
                     "settings" => open_settings(app, None),
+                    "notes" => open_notes(app, None),
                     "perms" => open_settings(app, Some("setup")),
                     "interview" => start_interview(app.clone()),
                     "folder" => {
-                        let _ = std::process::Command::new("open").arg(store::root()).spawn();
+                        platform::open(store::root());
                     }
                     "quit" => app.exit(0),
                     _ => {}

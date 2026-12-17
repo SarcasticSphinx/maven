@@ -188,7 +188,20 @@ export function Sheet() {
       <header className="topbar" data-tauri-drag-region>
         <span className="sheet-title" data-tauri-drag-region>
           <span className="sheet-dot" style={{ background: STROKES[color] }} data-tauri-drag-region />
-          {title}
+          {/* A new heading slides the old one away. */}
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.span
+              key={title}
+              className="sheet-title-text"
+              data-tauri-drag-region
+              initial={{ opacity: 0, y: 8, filter: "blur(3px)" }}
+              animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ type: "spring", stiffness: 360, damping: 30 }}
+            >
+              {title}
+            </motion.span>
+          </AnimatePresence>
         </span>
         <button
           className="x-close"

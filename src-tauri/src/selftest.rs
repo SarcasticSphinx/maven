@@ -160,7 +160,7 @@ pub(crate) async fn run_case(settings: &store::Settings, cfg: &store::ModelsConf
     lesson::set_screen(c.page.to_string());
     let a = lesson::block_a_text(&ctx, c.page, None);
     let b = lesson::block_b(&ctx, c.mode, c.selection, "", &question, None);
-    let req = Req { system: lesson::system_parts(), messages: vec![Msg { role: "user", parts: vec![part(a, true), part(b, false)] }], max_tokens: lesson::max_tokens_for(cfg, c.mode) };
+    let req = Req { system: lesson::system_parts(), messages: vec![Msg { role: "user", parts: vec![part(a, true), part(b, false)] }], max_tokens: lesson::max_tokens_for(cfg, c.mode), web: false };
 
     let started = Instant::now();
     let mut ttft: Option<u128> = None;
@@ -401,4 +401,111 @@ fn findings(steps: &[Value], asked: bool) -> Value {
         "unlinked_parts": unlinked,
         "loose_boxes_beside_a_scene": loose,
     })
+}
+
+/// `Maven --chat-test [report.json]`: how fast small talk is answered now.
+/// Each phrase goes through the talk-or-teach check; small talk is sent to
+/// the small-talk model with its short prompt (as the app does), timing the
+/// first sentence it could speak. Nothing is shown and nothing is spoken.
+pub fn chat_run(out: &str) -> i32 {
+    if let Err(e) = store::ensure() {
+        eprintln!("chat test: {e}");
+        return 2;
+    }
+    let report = tauri::async_runtime::block_on(chat_all());
+    let text = serde_json::to_string_pretty(&report).unwrap_or_default();
+    println!("{text}");
+    match std::fs::write(out, &text) {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("chat test: cannot write {out}: {e}");
+            2
+        }
+    }
+}
+
+const CHAT_PHRASES: &[&str] = &[
+    "hey there, how's it going",
+    "hi Maven",
+    "thanks, that was really helpful",
+    "who are you",
+    "I'm so nervous about my exam tomorrow",
+    "tell me a joke",
+    "what is recursion",
+    "explain this",
+];
+
+async fn chat_all() -> Value {
+    let settings = store::load_settings();
+    let cfg = store::load_models();
+    let key_name = settings.routing.chat.clone();
+    let Some(model) = cfg.models.get(&key_name).cloned() else {
+        return json!({"error": format!("no model called {key_name}")});
+    };
+    let Some(api_key) = store::get_key(&model.provider) else {
+        return json!({"error": format!("no key for {}", model.provider)});
+    };
+    let rounds: usize = std::env::var("MAVEN_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(2).clamp(1, 5);
+    let mut rows = vec![];
+    let mut total = 0.0;
+    for round in 0..rounds {
+        for said in CHAT_PHRASES {
+            let lane = harness::lane(said);
+            if lane == harness::Lane::Teach {
+                if round == 0 {
+                    rows.push(json!({"said": said, "lane": "teach"}));
+                }
+                continue;
+            }
+            let req = Req {
+                system: vec![part(lesson::chat_system(), false)],
+                messages: vec![Msg { role: "user", parts: vec![part(said.to_string(), false)] }],
+                max_tokens: lesson::max_tokens_for(&cfg, "chat"),
+                web: false,
+            };
+            let started = Instant::now();
+            let (mut raw, mut pending) = (String::new(), String::new());
+            let mut decided: Option<bool> = None;
+            let mut first_sentence: Option<u128> = None;
+            let r = llm::stream_until(&cfg, &model, &api_key, &req, |t| {
+                raw.push_str(t);
+                if decided.is_none() {
+                    decided = lesson::handed_off(&raw);
+                    match decided {
+                        None => return true,
+                        Some(true) => return false,
+                        Some(false) => pending.push_str(&raw),
+                    }
+                } else {
+                    pending.push_str(t);
+                }
+                if !lesson::take_sentences(&mut pending, false).is_empty() {
+                    first_sentence.get_or_insert(started.elapsed().as_millis());
+                }
+                true
+            })
+            .await;
+            let total_ms = started.elapsed().as_millis();
+            if decided == Some(false) {
+                first_sentence.get_or_insert(total_ms);
+            }
+            let (usage, cost, error) = match r {
+                Ok(mut u) => {
+                    u.complete_estimate(&req, &raw);
+                    let c = llm::cost(&model, &u, settings.gemini_free_tier);
+                    let mut row = store::UsageRow { ts: chrono::Utc::now().to_rfc3339(), mode: "chat-test".into(), model: key_name.clone(), input: u.input, output: u.output, cost: c, total_ms: total_ms as u64, ..Default::default() };
+                    u.timing_into(0, &mut row);
+                    store::log_usage(&row);
+                    (json!(u), c, None)
+                }
+                Err(e) => (Value::Null, 0.0, Some(e.to_string())),
+            };
+            total += cost;
+            rows.push(json!({
+                "said": said, "lane": format!("{lane:?}").to_lowercase(), "round": round + 1, "handed_off": decided == Some(true),
+                "first_sentence_ms": first_sentence, "total_ms": total_ms, "reply": raw.trim(), "usage": usage, "cost": cost, "error": error,
+            }));
+        }
+    }
+    json!({"when": chrono::Local::now().to_rfc3339(), "model": model.label, "total_cost": total, "rows": rows})
 }
