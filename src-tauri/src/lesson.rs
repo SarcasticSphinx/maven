@@ -617,6 +617,12 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
     let web = state.settings.read().web_search;
     let req = Req { system: system_parts(), messages, max_tokens, web };
 
+    // A new lesson starts on a clean page: the last lesson's marks would point
+    // at things this one isn't about. (A question asked beside a running
+    // lesson keeps them; the model clears them if it moves elsewhere.)
+    if !aside {
+        crate::clear_annotations_inner(&app).await;
+    }
     let _ = app.emit(
         "lesson:start",
         json!({"id": id, "aside": aside, "mode": mode, "selection": selection, "focus": args.focus, "model": route.model.label, "note": route.note,

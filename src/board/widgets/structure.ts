@@ -520,3 +520,41 @@ export function describeStructure(spec: StructSpec): string {
     .join(" ");
   return `${spec.text ? `"${spec.text}" ` : ""}${what}${ptr ? ` (${ptr})` : ""}`;
 }
+
+/**
+ * A tree or graph sent again: nodes and edges with a known id change, new ones
+ * join, and "remove" takes some away. Sending only the nodes that change (a
+ * leaf turning green) keeps the rest of the tree; sending every node again is
+ * a full update in the new order.
+ */
+export function mergeStructureParts(a: Record<string, unknown>, b: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const gone = new Set((Array.isArray(b.remove) ? b.remove : []).map(String));
+  type Part = Record<string, unknown>;
+  const list = (v: unknown) => (Array.isArray(v) ? (v as unknown[]).filter((x): x is Part => !!x && typeof x === "object") : []);
+  const nodeKey = (n: Part) => String(n.id ?? n.label ?? "");
+  const edgeKey = (e: Part) => `${String(e.from ?? "")}-${String(e.to ?? "")}`;
+  const join = (old: Part[], add: Part[], key: (x: Part) => string) => {
+    const kept = old.filter((x) => !gone.has(key(x)));
+    // every old one sent again: the new list as it is
+    if (add.length && kept.length && kept.every((x) => add.some((y) => key(y) === key(x)))) {
+      return add.map((y) => ({ ...(kept.find((x) => key(x) === key(y)) ?? {}), ...y }));
+    }
+    const res = kept.slice();
+    for (const y of add) {
+      const at = res.findIndex((x) => key(x) === key(y));
+      if (at >= 0) res[at] = { ...res[at], ...y };
+      else res.push(y);
+    }
+    return res;
+  };
+  if (Array.isArray(a.nodes) && Array.isArray(b.nodes)) out.nodes = join(list(a.nodes), list(b.nodes), nodeKey);
+  else if (Array.isArray(a.nodes) && gone.size) out.nodes = list(a.nodes).filter((n) => !gone.has(nodeKey(n)));
+  if (Array.isArray(a.edges) || Array.isArray(b.edges)) {
+    const edges = Array.isArray(b.edges) && Array.isArray(a.edges) ? join(list(a.edges), list(b.edges), edgeKey) : list(b.edges ?? a.edges).filter((e) => !gone.has(edgeKey(e)));
+    // edges to removed nodes go with them
+    out.edges = edges.filter((e) => !gone.has(String(e.from)) && !gone.has(String(e.to)));
+  }
+  out.remove = undefined;
+  return out;
+}

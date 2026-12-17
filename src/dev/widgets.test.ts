@@ -11,7 +11,7 @@
 import { compileVars, FormulaError } from "../board/plot";
 import { airfoilPts, layoutDiagram, mergeDiagram, type DiaLayout, type DiaSpec } from "../board/widgets/diagram";
 import { layoutGeometry } from "../board/widgets/geometry";
-import { atFrame, kindOf, layoutStructure, shiftPath, type StructLayout, type StructSpec } from "../board/widgets/structure";
+import { atFrame, kindOf, layoutStructure, mergeStructureParts, shiftPath, type StructLayout, type StructSpec } from "../board/widgets/structure";
 
 const proc = (globalThis as unknown as { process: { argv: string[]; exit: (c: number) => never } }).process;
 let failed = 0;
@@ -33,6 +33,32 @@ function sane(name: string, L: StructLayout) {
   check(`${name}: finite`, nums.every(Number.isFinite), nums.find((n) => !Number.isFinite(n)));
   check(`${name}: boxes inside`, L.boxes.every((b) => b.x >= 0 && b.y >= 0 && b.x + b.w <= L.W + 0.5 && b.y + b.h <= L.H + 0.5), L.boxes.find((b) => b.x < 0 || b.y < 0 || b.x + b.w > L.W || b.y + b.h > L.H));
   check(`${name}: unique keys`, new Set(L.boxes.map((b) => b.key)).size === L.boxes.length);
+}
+
+// ---------------------------------------------------------------- tree updates
+
+{
+  // A decision tree, then an update naming only the leaves that change: the
+  // questions, the links and the labels all stay.
+  const tree = { nodes: [
+    { id: "root", label: "Sunny?" }, { id: "hum", label: "Humid?", parent: "root" }, { id: "wind", label: "Windy?", parent: "root" },
+    { id: "hy", label: "No", parent: "hum" }, { id: "hn", label: "Play", parent: "hum" }, { id: "wy", label: "No", parent: "wind" }, { id: "wn", label: "Play", parent: "wind" },
+  ] };
+  const upd = { nodes: [{ id: "hn", state: "found" }, { id: "wn", state: "found" }] };
+  const m = mergeStructureParts(tree, upd) as { nodes: { id: string; label?: string; parent?: string; state?: string }[] };
+  check("partial tree update keeps every node", m.nodes.length === 7, m.nodes.map((n) => n.id));
+  check("and their labels and parents", m.nodes.find((n) => n.id === "hn")?.label === "Play" && m.nodes.find((n) => n.id === "hn")?.parent === "hum");
+  check("and sets the new state", m.nodes.find((n) => n.id === "wn")?.state === "found");
+  const L = layoutStructure({ kind: "tree", ...tree, ...m } as unknown as StructSpec);
+  sane("merged tree", L);
+  const grown = mergeStructureParts(tree, { nodes: [{ id: "x", label: "Mild?", parent: "wind" }] }) as { nodes: unknown[] };
+  check("a new node joins the tree", grown.nodes.length === 8);
+  const full = mergeStructureParts(tree, { nodes: tree.nodes.slice().reverse() }) as { nodes: { id: string }[] };
+  check("every node sent again is a full update", full.nodes.length === 7 && full.nodes[0].id === "wn");
+  const cut = mergeStructureParts({ nodes: [{ id: "A" }, { id: "B" }], edges: [{ from: "A", to: "B" }] }, { remove: ["B"] }) as { nodes: unknown[]; edges: unknown[] };
+  check("remove takes a node and its edges away", cut.nodes.length === 1 && cut.edges.length === 0);
+  const g = mergeStructureParts({ nodes: [{ id: "A" }], edges: [{ from: "A", to: "B", w: 1 }] }, { edges: [{ from: "A", to: "B", w: 5 }] }) as { edges: { w: number }[] };
+  check("an edge sent again changes", g.edges.length === 1 && g.edges[0].w === 5);
 }
 
 // ---------------------------------------------------------------- arrays

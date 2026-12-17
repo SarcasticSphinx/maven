@@ -1154,9 +1154,10 @@ fn start_lesson_inner(app: &AppHandle, args: LessonArgs) -> String {
 
 // ---------------------------------------------------------------- annotations
 
-async fn clear_annotations_inner(app: &AppHandle) {
+pub(crate) async fn clear_annotations_inner(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.annot_gen.fetch_add(1, Ordering::SeqCst);
+    MARKS_DRAWN.store(0, Ordering::SeqCst);
     let _ = app.emit("overlay:clear", ());
     let circling = state.lasso.lock().as_ref().map(|(_, l)| l.clone());
     let wires = sheets::has_wires(); // wires between boards live on the overlay too
@@ -1285,6 +1286,11 @@ async fn native_call(state: tauri::State<'_, AppState>, cmd: String, mut args: V
 
 /// How long marks stay on the page after a lesson that ended on its own closes its board.
 const MARKS_LINGER_S: u64 = 90;
+/// A teacher marks a few things, not the whole page: at most this many marks
+/// in one step, and on the page at once (until a new lesson or "clear").
+const MARKS_PER_STEP: usize = 3;
+const MARKS_PER_LESSON: usize = 9;
+static MARKS_DRAWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The marks the screen layer draws, by the names the model may use for them.
 fn mark_kind(t: &str) -> &'static str {
@@ -1337,6 +1343,8 @@ async fn annotate(app: AppHandle, actions: Vec<Value>) -> Result<Value, String> 
         clear_annotations_inner(&app).await;
     }
     actions.retain(|a| a["type"] != "clear");
+    let room = MARKS_PER_LESSON.saturating_sub(MARKS_DRAWN.load(Ordering::SeqCst));
+    actions.truncate(MARKS_PER_STEP.min(room));
     if actions.is_empty() {
         return Ok(json!({"drawn": 0}));
     }
@@ -1385,6 +1393,7 @@ async fn annotate(app: AppHandle, actions: Vec<Value>) -> Result<Value, String> 
         }
     }
     let drawn = shapes.len() as u64;
+    MARKS_DRAWN.fetch_add(shapes.len(), Ordering::SeqCst);
     if drawn > 0 {
         for (label, w) in app.webview_windows() {
             if label.starts_with("overlay-") {

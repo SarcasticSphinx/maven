@@ -505,10 +505,19 @@ pub fn long_cache_pays_for(times: &[i64]) -> bool {
     writes_12h as f64 * 2.5 <= cold_starts as f64
 }
 
+/// Usage-log modes of Maven's own test runs (evals, self-tests, benchmarks).
+/// They are logged with their cost but are not the learner's spending, so the
+/// monthly cap and its budget guard leave them out.
+pub fn is_dev_mode(mode: &str) -> bool {
+    matches!(mode, "eval" | "eval-judge" | "selftest" | "chat-test" | "live-test" | "benchmark")
+}
+
+/// What the learner spent this month (Maven's own test runs not counted).
 pub fn month_spend() -> f64 {
     let now = Utc::now();
     usage_rows()
         .iter()
+        .filter(|r| !is_dev_mode(&r.mode))
         .filter(|r| {
             chrono::DateTime::parse_from_rfc3339(&r.ts)
                 .map(|t| t.year() == now.year() && t.month() == now.month())

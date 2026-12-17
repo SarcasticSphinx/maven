@@ -12,7 +12,7 @@ import { FILLS, INK, STROKES } from "../shapes";
 import { findIcon } from "../icons";
 import { layoutDiagram, mergeDiagram, type DiaSpec, type TextMeasure } from "./diagram";
 import { layoutGeometry, type GeoSpec } from "./geometry";
-import { atFrame, layoutStructure, type StructSpec } from "./structure";
+import { atFrame, layoutStructure, mergeStructureParts, type StructSpec } from "./structure";
 
 export const WIDGET_TYPES = new Set(["structure", "derive", "geometry", "transform", "plot3d", "diagram", "steps"]);
 
@@ -61,6 +61,7 @@ export function mergeWidget(was: BoardItem, item: BoardItem): BoardItem {
     out.shapes = [...old, ...(Array.isArray(b.shapes) ? (b.shapes as unknown[]) : []).filter((s) => !seen.has(JSON.stringify(s)))];
     out.params = { ...(a.params as object), ...(b.params as object) };
   }
+  if (item.type === "structure") Object.assign(out, mergeStructureParts(a, b));
   if (item.type === "diagram") return { ...mergeDiagram(a, b), text: b.text ?? a.text, x: a.x, y: a.y } as unknown as BoardItem;
   if (item.type === "steps" && !Array.isArray(b.stages) && !Array.isArray(b.steps)) out.stages = a.stages ?? a.steps;
   if (item.type === "plot3d" || item.type === "transform") out.params = { ...(a.params as object), ...(b.params as object) };

@@ -302,7 +302,8 @@ export class Marks {
     this.apply();
     for (const m0 of msg.shapes ?? []) {
       if (!m0 || typeof m0.type !== "string") continue;
-      const m = m0.id ? m0 : { ...m0, id: `x${++this.unnamed}` };
+      const m = this.tidy(m0.id ? m0 : { ...m0, id: `x${++this.unnamed}` });
+      if (!m) continue;
       this.items.get(m.id)?.g.remove();
       const item = this.render(m, this.pen);
       if (!item) continue;
@@ -318,6 +319,30 @@ export class Marks {
       old.g.style.opacity = "0";
       setTimeout(() => old.g.remove(), 700);
     }
+  }
+
+  /**
+   * A teacher's restraint: words already marked aren't marked again the same
+   * way (a highlight over a highlight just muddies them), and a whole passage
+   * gets a bracket in the margin rather than lines of marker or underline.
+   */
+  private tidy(m: Mark): Mark | null {
+    const plain = ["highlight", "underline", "circle", "box"];
+    const words = (m.rects ?? []).filter(valid);
+    if (!words.length || m.figure != null) return m;
+    if (plain.includes(m.type)) {
+      const area = words.reduce((a, r) => a + r.w * r.h, 0);
+      for (const it of this.items.values()) {
+        if (!plain.includes(it.mark.type) || it.mark.id === m.id) continue;
+        const shared = words.reduce((a, r) => a + it.words.reduce((b, o) => b + overlap(r, o), 0), 0);
+        if (area > 0 && shared / area > 0.6) return null;
+      }
+    }
+    // How many text lines it runs over.
+    const rows: number[] = [];
+    for (const r of words) if (!rows.some((y) => Math.abs(y - cy(r)) < r.h * 0.6)) rows.push(cy(r));
+    if ((m.type === "highlight" || m.type === "underline") && rows.length > 2) return { ...m, type: "bracket" };
+    return m;
   }
 
   /** The page moved (or can't be seen right now). */
