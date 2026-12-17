@@ -579,6 +579,10 @@ const TEACH_CUES: &[&str] = &[
     "is it true", "does it", "can it", "look up", "search", "find", "latest", "news", "code", "error", "bug", "function", "algorithm", "math",
     // the screen
     "this", "these", "those", "that one", "here", "screen", "page", "selected", "highlighted", "circled", "above", "below", "on my screen",
+    // looking at something on it ("can you see the decision tree", "read it")
+    "see", "seeing", "look", "looking", "read", "reading", "check", "describe", "says", "it says", "open", "window", "tab", "website", "site",
+    "article", "video", "picture", "image", "photo", "diagram", "chart", "graph", "tree", "table", "slide", "slides", "pdf", "document", "doc",
+    "question", "problem", "homework", "exercise", "assignment", "worksheet", "notes", "text",
 ];
 
 /// Openers of general talk about themselves or Maven ("I'm nervous about…",
@@ -744,7 +748,7 @@ mod tests {
         }
         for t in ["hey can you explain recursion", "what's a monad", "thanks, what is a closure", "what does this mean", "what's up with this code",
                   "how does TCP work", "why is the sky blue", "what's 12 times 7", "photosynthesis", "binary search trees", "I don't get integrals",
-                  "I'm confused about pointers", "hey what is SSRF", "who invented the transistor", "explain", "draw me a heap", "visualize a neural network",
+                  "I'm confused about pointers", "can you see the decision tree", "do you see it", "you can see my screen", "look at the diagram", "read it to me", "hey what is SSRF", "who invented the transistor", "explain", "draw me a heap", "visualize a neural network",
                   "hi, how do I solve this equation", "tell me about black holes", "good morning, what's the difference between TCP and UDP", ""] {
             assert_eq!(lane(t), Lane::Teach, "{t}");
         }
