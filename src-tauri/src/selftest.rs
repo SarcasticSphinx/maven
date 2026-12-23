@@ -96,6 +96,13 @@ async fn run_all() -> Value {
     // each case once per OpenRouter host; MAVEN_ROUNDS=2 repeats, alternating the order.
     let list = |var: &str| std::env::var(var).ok().map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>()).filter(|v| !v.is_empty());
     let only = list("MAVEN_CASES");
+    // MAVEN_ASK="teach me periodic motion" asks just that, with nothing on screen.
+    let ask = std::env::var("MAVEN_ASK").ok().filter(|q| !q.trim().is_empty());
+    if let Some(q) = &ask {
+        let c = Case { name: "ask", expect: "a lesson that answers it", mode: "ask", app: "Finder", title: "", page: "", selection: "", said: q };
+        let r = run_case(&settings, &cfg, &c, None, "selftest").await;
+        return json!({"when": chrono::Local::now().to_rfc3339(), "total_cost": r["cost"], "cases": [r]});
+    }
     let hosts: Vec<Option<String>> = list("MAVEN_UPSTREAM").map(|v| v.into_iter().map(Some).collect()).unwrap_or_else(|| vec![None]);
     let rounds: usize = std::env::var("MAVEN_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(1).clamp(1, 5);
     let mut cases = vec![];

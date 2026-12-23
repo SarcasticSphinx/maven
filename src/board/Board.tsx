@@ -71,6 +71,8 @@ export function Board() {
   const rerender = () => force((n) => n + 1);
 
   const [phase, setPhase] = useState<Phase>("idle");
+  const phaseRef = useRef<Phase>("idle");
+  phaseRef.current = phase;
   const [settings, setSettings] = useState<Settings | null>(null);
   const [selection, setSelection] = useState("");
   const [appName, setAppName] = useState("");
@@ -151,6 +153,8 @@ export function Board() {
   // question gets its own answer on a board of its own, then the lesson carries on.
   const asideId = useRef<string | null>(null);
   const asidePending = useRef(false);
+  /** What was just answered was small talk: there is no lesson for a question to belong to. */
+  const chatted = useRef(false);
   // An answer's board is titled with its topic (the plan names it), never with what was said.
   const asideDetail = useRef<{ id: string; title: string; made: boolean; topic?: boolean } | null>(null);
   const asideInfo = useRef<{ q: string; about?: string; clarify?: string } | null>(null);
@@ -353,13 +357,14 @@ export function Board() {
           setPhase("error");
         }
       }),
-      on<{ id: string; mode: string; selection: string; model: string; note?: string; source?: string; title?: string; location?: string; aside?: boolean }>("lesson:start", (p) => {
+      on<{ id: string; mode: string; selection: string; model: string; note?: string; source?: string; title?: string; location?: string; aside?: boolean; chat?: boolean }>("lesson:start", (p) => {
         if (p.aside) {
           // The answer to a question asked mid-lesson (its id may arrive before the call returns).
           if (!asideId.current && asidePending.current) asideId.current = p.id;
           return;
         }
         lessonId.current = p.id;
+        chatted.current = !!p.chat;
         // A new lesson of its own: any answer beside the old one stops.
         latest.current.dropAside();
         loadObjects();
@@ -447,6 +452,8 @@ export function Board() {
         if (found.length && (p.aside ? p.id === asideId.current : p.id === lessonId.current))
           setSources((had) => [...had, ...found.filter((f) => !had.some((h) => h.url === f.url))].slice(0, 8));
         if (p.aside) {
+          // It can fail before the call that started it has returned its id.
+          if (!asideId.current && asidePending.current) asideId.current = p.id;
           if (p.id !== asideId.current) return;
           asidePending.current = false;
           if (partWait.current && partWait.current.since !== p.id) latest.current.partDone();
@@ -455,9 +462,17 @@ export function Board() {
             asideInfo.current.about = p.about ?? undefined;
             if (p.clarify?.ask) asideInfo.current.clarify = p.clarify.ask;
           }
-          if (p.error) latest.current.flash(p.error);
+          if (p.error) latest.current.tell(p.error);
           aside.done();
           return;
+        }
+        // It failed before it could start (no key, the monthly cap): the board
+        // has never heard of it, but it is what they are waiting for.
+        const at = (id?: string | null) => Number(id?.slice(1)) || 0;
+        if (p.error && p.id !== lessonId.current && phaseRef.current !== "idle" && at(p.id) > at(lessonId.current)) {
+          lessonId.current = p.id;
+          player.reset();
+          setPhase("lesson");
         }
         if (p.id !== lessonId.current) return;
         if (partWait.current && partWait.current.since !== p.id) latest.current.partDone();
@@ -533,9 +548,7 @@ export function Board() {
       on<{ label: string; where: string; question?: string; sheet?: string }>("board:ask", (p) => latest.current.askFromSheet(p)),
       // A short message (didn't hear anything, voice is off…): the notch shows it.
       on<{ text: string }>("board:notice", (p) => {
-        setNotice(p.text);
-        if (!stealthRef.current) flash(p.text);
-        setTimeout(() => setNotice((n) => (n === p.text ? null : n)), 3200);
+        latest.current.tell(p.text);
       }),
       on("board:interview", () => {
         latest.current.reveal();
@@ -594,6 +607,7 @@ export function Board() {
     setMainKept(false);
     setClarify(null);
     lessonId.current = null;
+    chatted.current = false;
     dict.stop();
     stopBarge();
     setGreeting(false);
@@ -1050,7 +1064,7 @@ export function Board() {
    * where it is, the question is answered with everything taught so far as
    * context, on a new board, and then the lesson carries on from that point.
    */
-  function askAside(text: string, o: { title?: string; shown?: string; selected?: string; detailId?: string } = {}) {
+  function askAside(text: string, o: { title?: string; shown?: string; selected?: string; detailId?: string; circled?: boolean } = {}) {
     const q = text.trim();
     if (!q) return;
     dict.stop();
@@ -1058,6 +1072,17 @@ export function Board() {
     endAsked.current = false;
     afterSpeech.current = null;
     setQuestion("");
+    // So far it was only small talk: nothing has been read or taught that this
+    // could be about. It is a first question (something circled has been read).
+    if (chatted.current && !o.circled) {
+      player.stop();
+      setLoading(true);
+      void api.askAnew(q).catch((e) => {
+        setLoading(false);
+        tell(String(e));
+      });
+      return;
+    }
     // A lesson is playing, or still on its way (no steps yet): it waits for this answer.
     const lessonOn = !!lessonId.current && !player.finishedPlaying;
     if (lessonOn && !player.suspended) {
@@ -1227,7 +1252,7 @@ export function Board() {
     const selected = p.circled ? p.selected?.trim() || "(the part of the screen they circled; see the image)" : undefined;
     if (said && held.atEnd && !selected && handleEnd(said)) return;
     if (said || selected) {
-      askAside(said || "Explain what I've just circled, in the context of what we're doing.", { selected, shown: said || "Explain this" });
+      askAside(said || "Explain what I've just circled, in the context of what we're doing.", { selected, circled: !!selected, shown: said || "Explain this" });
       return;
     }
     // Nothing asked: carry on.
@@ -1588,6 +1613,13 @@ export function Board() {
     setError(null);
   }
 
+  /** A message they must not miss: in the notch, and on the board when it is up. */
+  function tell(msg: string) {
+    setNotice(msg);
+    if (!stealthRef.current) flash(msg);
+    setTimeout(() => setNotice((n) => (n === msg ? null : n)), Math.max(3200, msg.length * 60));
+  }
+
   function flash(msg: string) {
     setToast(msg);
     setTimeout(() => setToast(null), 3200);
@@ -1712,7 +1744,7 @@ export function Board() {
   };
   const clarifying = () => !!clarifyRef.current;
   const keyUp = (held: number) => dict.release(held);
-  const handlers = { askToClose, applyBoards, holdForAsk, lassoAsk, active, askAside, asideFinished, resumeLesson, dropAside, interrupt, endOfLesson, listenEnd, handleEnd, forgetSheet, saveSheet, resetNumbers, flash, close, drill, keyUp, askText, submitLearning, openPart, askPart, closePart, partDone, askFromSheet, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
+  const handlers = { askToClose, applyBoards, holdForAsk, lassoAsk, active, askAside, asideFinished, resumeLesson, dropAside, interrupt, endOfLesson, listenEnd, handleEnd, forgetSheet, saveSheet, resetNumbers, flash, tell, close, drill, keyUp, askText, submitLearning, openPart, askPart, closePart, partDone, askFromSheet, listenAsk, listenLearn, listenClarify, answerClarify, clarifying, stopDictation: dict.stop, reveal, route, resetSheets, askAbout, hasSheets: () => sheetOf.current.size > 0, onBarge, syncBarge, stopBarge, onCheckin };
   const latest = useRef(handlers);
   latest.current = handlers;
 

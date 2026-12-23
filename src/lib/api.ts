@@ -195,6 +195,8 @@ export const api = {
     clarified?: boolean; // answers Maven's clarifying question
     aside?: boolean; // asked in the middle of a lesson: runs beside it, the lesson waits
   }) => invoke<string>("start_lesson", { args }),
+  /** A question with no lesson to belong to (after small talk): answered from the start, like the first one. */
+  askAnew: (question: string) => invoke("ask_anew", { question }),
   /** A lesson is on (the hotkey then cuts in with a question instead of starting over). */
   lessonLive: (on: boolean) => invoke("lesson_live", { on }),
   cancelLesson: () => invoke("cancel_lesson"),

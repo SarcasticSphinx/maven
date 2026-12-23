@@ -861,6 +861,7 @@ async fn hide_lasso(app: &AppHandle) {
 /// app you were in is read as context, and its window is OCR'd so the answer
 /// can point at things on your screen when that helps.
 async fn ask_flow(app: &AppHandle, said: String, front: Value) {
+    *ASKED_FROM.lock() = front.clone();
     // Small talk skips the screen reading and the teaching prompt: a small fast
     // model answers, and hands it back here (read_context, then a lesson) if
     // it needs teaching after all.
@@ -881,6 +882,32 @@ async fn ask_flow(app: &AppHandle, said: String, front: Value) {
     );
     let mode = if visualize_request(&said).is_some() { "visualize" } else { "ask" };
     start_lesson_inner(app, LessonArgs { mode: mode.into(), focus: Some(said), ..Default::default() });
+}
+
+/// The app the last spoken question was asked from.
+static ASKED_FROM: parking_lot::Mutex<Value> = parking_lot::Mutex::new(Value::Null);
+
+/// The app a question on the board is asked from: the one in front, or, when
+/// that is Maven itself, the one they were in. Nothing for apps Maven must not read.
+pub(crate) async fn asking_app(app: &AppHandle) -> Value {
+    let state = app.state::<AppState>();
+    let mut front = state.native().call("frontmost", json!({}), 500).await.unwrap_or_default();
+    let pid = front["pid"].as_i64().unwrap_or(0);
+    if pid <= 0 || pid == std::process::id() as i64 {
+        front = ASKED_FROM.lock().clone();
+    }
+    if !front.is_object() || denied(&state, &front) {
+        front = json!({});
+    }
+    front
+}
+
+/// A question asked when there is no lesson it could belong to (the exchange so
+/// far was small talk): answered like a first one.
+#[tauri::command]
+async fn ask_anew(app: AppHandle, question: String) {
+    let front = asking_app(&app).await;
+    ask_flow(&app, question, front).await;
 }
 
 /// Read the app they were in for a spoken question: its text becomes the
@@ -2244,7 +2271,7 @@ pub fn run() {
             lasso: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
-            start_lesson, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheet_label, lesson_live, close_sheets, set_wires, hide_main_board, native_call, annotate,
+            start_lesson, ask_anew, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheet_label, lesson_live, close_sheets, set_wires, hide_main_board, native_call, annotate,
             clear_annotations, keep, get_settings, save_settings, get_models, key_status, set_key,
             spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url, find_picture,
             open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,

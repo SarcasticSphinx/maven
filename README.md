@@ -128,6 +128,7 @@ pnpm dev  # then /iso-preview.html (?mode=demo&s=request, ?mode=catalog&yaw=90, 
 # Three real lessons through the real prompt, routing and harness (a misheard term, a plain fact,
 # a "how it works"), no windows; spends up to ~$0.20 of your budget (less while the teaching prompt is cached) and logs it as "selftest":
 /Applications/Maven.app/Contents/MacOS/maven --live-test /tmp/maven-live-test.json
+MAVEN_ASK="teach me periodic motion" /Applications/Maven.app/Contents/MacOS/maven --live-test /tmp/ask.json  # one question of your own
 cd src-tauri && cargo test --lib
 ```
 

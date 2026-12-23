@@ -188,6 +188,15 @@ pub async fn stream(cfg: &ModelsConfig, model: &ModelDef, key: &str, req: &Req, 
     .await
 }
 
+/// Nothing at all from the provider for this long (OpenRouter sends a sign of
+/// life every few seconds while a model thinks): the connection is dead. Say so
+/// instead of leaving the learner waiting for ever.
+const SILENCE: Duration = Duration::from_secs(60);
+
+fn silent(label: &str) -> anyhow::Error {
+    anyhow!("{label} stopped answering. Check your internet connection, then ask again.")
+}
+
 /// Like `stream`, but `on_text` returns false to stop reading (the reply is
 /// complete for our purposes, e.g. the model asked a question first). The
 /// connection is dropped, so the model stops generating and billing.
@@ -207,7 +216,8 @@ pub async fn stream_until(
     let anthropic = model.provider == "anthropic";
     let t0 = Instant::now();
     let now = move || t0.elapsed().as_millis() as u64;
-    let resp = if anthropic {
+    let asked = async {
+        Ok::<_, anyhow::Error>(if anthropic {
         let system: Vec<Value> = req
             .system
             .iter()
@@ -310,7 +320,9 @@ pub async fn stream_until(
         } else {
             post(&body).await?
         }
+        })
     };
+    let resp = tokio::time::timeout(SILENCE, asked).await.map_err(|_| silent(&model.label))??;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -331,7 +343,7 @@ pub async fn stream_until(
     let mut usage = Usage { headers_ms: Some(now()), ..Default::default() };
     let mut buf = String::new();
     let mut bytes = resp.bytes_stream();
-    while let Some(chunk) = bytes.next().await {
+    while let Some(chunk) = tokio::time::timeout(SILENCE, bytes.next()).await.map_err(|_| silent(&model.label))? {
         let chunk = chunk?;
         buf.push_str(&String::from_utf8_lossy(&chunk));
         while let Some(nl) = buf.find('\n') {

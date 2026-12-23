@@ -137,6 +137,8 @@ function resumeSpeech() {
     if (cmd === "learning_check") return null;
     if (cmd === "notes_save_lesson") { (window as any).__savedLesson = args; return "Security/How CSRF rides on your session.maven"; }
     if (cmd === "notes_open") return null;
+    // scripts/talk-check.mjs plays whole conversations: it stands in for the Rust side.
+    if ((window as any).__core && (cmd === "start_lesson" || cmd === "ask_anew")) return (window as any).__core(cmd, args, emit);
     if (cmd === "start_lesson") {
       // A question asked mid-lesson: answered beside the lesson, on its own board.
       if (args.args?.aside) {

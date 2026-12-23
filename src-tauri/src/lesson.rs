@@ -505,7 +505,19 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
     }
     // A question asked in the middle of a lesson: answered beside it, the lesson waits.
     let aside = args.aside;
-    let Some(session) = state.session.lock().clone() else {
+    let mut session = state.session.lock().clone();
+    if session.is_none() && args.mode == "question" {
+        // There is nothing it could be about (small talk so far, or the lesson
+        // was closed): it is a first question, so read the app they are in.
+        if let Some(q) = args.question.take().filter(|q| !q.trim().is_empty()) {
+            args.mode = "ask".into();
+            args.focus = Some(q);
+            let front = crate::asking_app(&app).await;
+            crate::read_context(&app, &front).await;
+            session = state.session.lock().clone();
+        }
+    }
+    let Some(session) = session else {
         let _ = app.emit("lesson:done", json!({"id": id, "aside": aside, "error": "Select some text and press the hotkey first."}));
         return;
     };
