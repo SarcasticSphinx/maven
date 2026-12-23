@@ -6,12 +6,14 @@
 // parameter and watch the picture follow.
 
 import katex from "katex";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BoardItem } from "../../lib/api";
 import { FILLS, INK, STROKES } from "../shapes";
 import { findIcon } from "../icons";
-import { layoutDiagram, mergeDiagram, type DiaSpec, type TextMeasure } from "./diagram";
+import { mergeDiagram, poseDiagram, type DiaLayout, type DiaPlan, type DiaSpec, type TextMeasure } from "./diagram";
 import { layoutGeometry, type GeoSpec } from "./geometry";
+import { clockFor, lessMotion, onFrame, playOf, type Moment, type Play } from "../motion";
+import { between, differs, hasFormulas, planBetween, planMotion, readMotion, trailsOf } from "./moving";
 import { atFrame, layoutStructure, mergeStructureParts, type StructSpec } from "./structure";
 
 export const WIDGET_TYPES = new Set(["structure", "derive", "geometry", "transform", "plot3d", "diagram", "steps"]);
@@ -77,7 +79,9 @@ export function describeWidget(it: BoardItem): string {
   if (it.type === "plot3d") return `3D plot ${cap}${a.surface ? `z = ${a.surface}` : ""}`;
   if (it.type === "diagram") {
     const names = (k: string) => ((a[k] as { id?: string; label?: string }[]) ?? []).map((p) => (p.id ? `${p.id}${p.label ? ` "${p.label}"` : ""}` : p.label)).filter(Boolean);
-    return `diagram ${cap}parts ${names("parts").join(", ")}; forces ${names("forces").join(", ") || "none"}; flows ${names("flows").join(", ") || "none"}`;
+    const play = playOf(it, hasFormulas(it as unknown as DiaSpec));
+    const moves = play ? `; it moves: ${play.name} runs ${play.from} to ${play.to}${a.vars ? ` with ${Object.entries(a.vars as object).map(([k, v]) => `${k} = ${v}`).join(", ")}` : ""}` : "";
+    return `diagram ${cap}parts ${names("parts").join(", ")}; forces ${names("forces").join(", ") || "none"}; flows ${names("flows").join(", ") || "none"}${moves}`;
   }
   if (it.type === "steps") return `steps ${cap}${stagesOf(it).map((s, i) => `${i + 1}. ${s.title}`).join(" → ")}`;
   return `${it.type} ${cap}`;
@@ -139,6 +143,88 @@ function useAsk(item: BoardItem, onAsk?: AskFn) {
   };
 }
 
+// ---------------------------------------------------------------- motion (see ../motion.ts)
+
+/**
+ * Keep a drawing on its clock: `paint` is called every frame while it plays and
+ * is in view. It writes straight to the drawing, so a moving picture costs no
+ * React work. It starts by itself once the board has drawn it in.
+ */
+export function useMotion(play: Play | null, closed: boolean, host: React.RefObject<HTMLElement | null>, paint: (m: Moment) => void, ready?: (el: HTMLElement) => boolean) {
+  const latest = useRef(paint);
+  latest.current = paint;
+  const key = play?.key;
+  useEffect(() => {
+    const el = host.current;
+    if (!play || !el) return;
+    const clock = clockFor(play);
+    const sub = { fn: (m: Moment) => latest.current(m), closed, seen: true };
+    const off = clock.add(sub);
+    const eye = typeof IntersectionObserver === "function" ? new IntersectionObserver((e) => clock.see(sub, e[e.length - 1].isIntersecting)) : null;
+    eye?.observe(el);
+    // wait until it is on the board and has drawn itself in
+    const drawn = ready ?? ((n: HTMLElement) => !!n.dataset.go);
+    let start: ReturnType<typeof setTimeout>;
+    const poll = setInterval(() => {
+      if (!drawn(el)) return;
+      clearInterval(poll);
+      start = setTimeout(() => clock.begin(), el.dataset.now ? 200 : 900);
+    }, 120);
+    return () => {
+      clearInterval(poll);
+      clearTimeout(start);
+      eye?.disconnect();
+      off();
+    };
+  }, [key, closed]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/** Play / pause, a handle to drag through the movement, and slow motion. */
+export function PlayBar({ play }: { play: Play }) {
+  const [, again] = useState(0);
+  const range = useRef<HTMLInputElement>(null);
+  const clock = clockFor(play);
+  useEffect(() => {
+    const c = clockFor(play);
+    const sub = {
+      fn: (m: Moment) => {
+        if (range.current) range.current.value = String(m.u);
+      },
+      state: () => again((n) => n + 1),
+      closed: true,
+      seen: true,
+    };
+    again((n) => n + 1);
+    const off = c.add(sub);
+    c.see(sub, false); // the handle alone doesn't keep a clock running
+    const follow = onVisible(range.current, (on) => c.see(sub, on));
+    return () => {
+      follow();
+      off();
+    };
+  }, [play.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="w-controls w-play" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+      <button className="play" title={clock.playing ? "Pause" : "Play"} aria-label={clock.playing ? "Pause" : "Play"} onClick={() => clock.toggle()}>
+        {clock.playing ? "❚❚" : "▶"}
+      </button>
+      <input ref={range} type="range" min={0} max={1} step={0.001} defaultValue={0} aria-label="Move through the animation" onChange={(e) => clock.seek(Number(e.target.value))} />
+      <button className={clock.slow ? "on" : ""} title="Slow motion" aria-label="Slow motion" aria-pressed={clock.slow} onClick={() => clock.pace(!clock.slow)}>
+        slow
+      </button>
+    </div>
+  );
+}
+function onVisible(el: Element | null, fn: (on: boolean) => void): () => void {
+  if (!el || typeof IntersectionObserver !== "function") {
+    fn(true);
+    return () => {};
+  }
+  const o = new IntersectionObserver((e) => fn(e[e.length - 1].isIntersecting));
+  o.observe(el);
+  return () => o.disconnect();
+}
+
 // ---------------------------------------------------------------- structures
 
 const STATE_FILL: Record<string, string> = { "": "#fffdf8", active: FILLS.yellow, done: FILLS.gray, frontier: FILLS.blue, found: FILLS.green, ok: FILLS.green, bad: FILLS.red, swap: FILLS.orange, dim: "#f4f0e8" };
@@ -163,11 +249,39 @@ function StructureView({ item, refFn, onAsk }: Props) {
     const t = setTimeout(() => setFrame((f) => f + 1), 850);
     return () => clearTimeout(t);
   }, [playing, frame, frames]);
+  // A run plays once by itself when it appears; the buttons replay it.
+  const host = useRef<HTMLElement | null>(null);
+  const ran = useRef("");
+  useEffect(() => {
+    if (!frames || ran.current === framesKey || lessMotion()) return;
+    let start: ReturnType<typeof setTimeout>;
+    const poll = setInterval(() => {
+      if (!host.current?.dataset.go) return;
+      clearInterval(poll);
+      if (host.current.dataset.now) return; // a saved page waits for the reader
+      start = setTimeout(() => {
+        ran.current = framesKey;
+        setPlaying(true);
+      }, 1300);
+    }, 150);
+    return () => {
+      clearInterval(poll);
+      clearTimeout(start);
+    };
+  }, [framesKey, frames]);
   const L = useMemo(() => layoutStructure(frame >= 0 ? atFrame(spec, frame) : spec), [item, frame]); // eslint-disable-line react-hooks/exhaustive-deps
   const ask = useAsk(item, onAsk);
   const mid = useRef(`s${Math.random().toString(36).slice(2, 8)}`).current;
   return (
-    <div ref={refFn} data-id={item.id} className="node widget w-structure" {...ask}>
+    <div
+      ref={(el) => {
+        host.current = el;
+        refFn(el);
+      }}
+      data-id={item.id}
+      className="node widget w-structure"
+      {...ask}
+    >
       {L.vars.length > 0 && (
         <div className="w-vars">
           {L.vars.map(([k, v]) => (
@@ -282,11 +396,28 @@ function DeriveView({ item, refFn, onAsk }: Props) {
 function GeometryView({ item, refFn, onAsk }: Props) {
   const [params, setParam] = useParams(item);
   const sliders = slidersOf(item);
-  const G = useMemo(() => layoutGeometry({ ...(item as unknown as GeoSpec), params }), [item, params]);
+  const host = useRef<HTMLElement | null>(null);
+  const play = useMemo(() => playOf(item), [item]);
+  const [v, setV] = useState<number | null>(null);
+  const spec = item as unknown as GeoSpec;
+  const at = (x: number): GeoSpec => ({ ...spec, params: play ? { ...params, [play.name]: x } : params });
+  // the view holds every moment, so the drawing moves and the page under it doesn't
+  const all = useMemo(() => (play ? Array.from({ length: 25 }, (_, i) => at(play.from + ((play.to - play.from) * i) / 24)) : undefined), [item, params]); // eslint-disable-line react-hooks/exhaustive-deps
+  const closed = useMemo(() => !!all && JSON.stringify(layoutGeometry(all[0], all).parts.map((p) => p.d ?? p.dot)) === JSON.stringify(layoutGeometry(all[24], all).parts.map((p) => p.d ?? p.dot)), [all]);
+  useMotion(play, closed, host, (m) => setV(m.v));
+  const G = useMemo(() => layoutGeometry(play ? at(v ?? play.from) : at(0), all), [item, params, v, all]); // eslint-disable-line react-hooks/exhaustive-deps
   const ask = useAsk(item, onAsk);
   const mid = useRef(`g${Math.random().toString(36).slice(2, 8)}`).current;
   return (
-    <div ref={refFn} data-id={item.id} className="node widget w-geometry" {...ask}>
+    <div
+      ref={(el) => {
+        host.current = el;
+        refFn(el);
+      }}
+      data-id={item.id}
+      className="node widget w-geometry"
+      {...ask}
+    >
       <svg width={G.W} height={G.H} viewBox={`0 0 ${G.W} ${G.H}`} className="w-svg">
         <defs>
           <marker id={`${mid}-a`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -328,7 +459,8 @@ function GeometryView({ item, refFn, onAsk }: Props) {
           </text>
         )}
       </svg>
-      <Sliders specs={sliders} values={params} onChange={setParam} />
+      {play && <PlayBar play={play} />}
+      <Sliders specs={sliders.filter((s) => s.name !== play?.name)} values={params} onChange={setParam} />
       {item.text && <div className="graph-label">{item.text}</div>}
     </div>
   );
@@ -351,6 +483,86 @@ const dgMeasure: TextMeasure = (t) => {
   return measureCtx.measureText(t).width * 1.04 + 2;
 };
 const SPIN = new Set(["spin", "rotate", "turn"]);
+/** How long a part takes to move to where the next step puts it. */
+const MOVE_MS = 650;
+const easeOut = (k: number) => 1 - Math.pow(1 - k, 3);
+
+/** An arrow's shaft end and head; a short arrow gets a small head. */
+function arrowShape(a: DiaLayout["arrows"][number]) {
+  const len = Math.hypot(a.x1 - a.x0, a.y1 - a.y0) || 1;
+  const ux = (a.x1 - a.x0) / len;
+  const uy = (a.y1 - a.y0) / len;
+  const h = Math.min(13, len * 0.6);
+  const hx = a.x1 - ux * h;
+  const hy = a.y1 - uy * h;
+  const n = (x: number) => x.toFixed(2);
+  const w = (h * 9) / 13;
+  return { hx, hy, head: `M${n(a.x1)} ${n(a.y1)}L${n(hx - uy * w)} ${n(hy + ux * w)}L${n(hx + uy * w)} ${n(hy - ux * w)}Z`, seen: len > 5 };
+}
+
+/** Put a drawn diagram at another moment, touching only what changed. `shift`: labels still on their way to their new place. */
+function paintDiagram(svg: SVGSVGElement, base: DiaLayout, L: DiaLayout, shift?: (key: string) => [number, number]) {
+  const els: Map<string, SVGGElement> = ((svg as unknown as { __k?: Map<string, SVGGElement> }).__k ??= new Map<string, SVGGElement>());
+  const find = (k: string) => {
+    let e = els.get(k);
+    if (!e?.isConnected) {
+      e = svg.querySelector<SVGGElement>(`[data-k="${CSS.escape(k)}"]`) ?? undefined;
+      if (e) els.set(k, e);
+    }
+    return e;
+  };
+  const set = (e: Element | undefined | null, name: string, v: string) => {
+    if (e && e.getAttribute(name) !== v) e.setAttribute(name, v);
+  };
+  for (const s of L.shapes) {
+    const g = find(s.key);
+    if (!g) continue;
+    const paths = g.querySelectorAll("path");
+    if (paths[0]?.getAttribute("d") !== s.d) paths.forEach((p) => p.setAttribute("d", s.d));
+    if (s.anim || s.state === "hot") {
+      const o = `${s.cx.toFixed(1)}px ${s.cy.toFixed(1)}px`;
+      const inner = g.firstElementChild as SVGGElement | null;
+      if (inner && inner.style.transformOrigin !== o) inner.style.transformOrigin = o;
+    }
+  }
+  for (const s of L.streams) {
+    const g = find(s.key);
+    if (!g) continue;
+    const paths = g.querySelectorAll("path");
+    if (paths[0]?.getAttribute("d") === s.d) continue;
+    set(paths[0], "d", s.d);
+    set(paths[1], "d", s.d);
+    set(paths[2], "transform", `translate(${s.end[0].toFixed(2)} ${s.end[1].toFixed(2)}) rotate(${((s.end[2] * 180) / Math.PI).toFixed(1)})`);
+  }
+  for (const a of L.arrows) {
+    const g = find(a.key);
+    if (!g) continue;
+    const { hx, hy, head, seen } = arrowShape(a);
+    const [dot, l1, l2, tip] = Array.from(g.children);
+    set(dot, "cx", a.x0.toFixed(2));
+    set(dot, "cy", a.y0.toFixed(2));
+    for (const l of [l1, l2]) {
+      set(l, "x1", a.x0.toFixed(2));
+      set(l, "y1", a.y0.toFixed(2));
+      set(l, "x2", hx.toFixed(2));
+      set(l, "y2", hy.toFixed(2));
+    }
+    set(tip, "d", head);
+    g.style.transformOrigin = `${a.x0}px ${a.y0}px`;
+    for (const e of [l1, l2, tip]) set(e, "visibility", seen ? "visible" : "hidden");
+  }
+  const home = new Map(base.labels.map((l) => [l.key, l]));
+  for (const l of L.labels) {
+    const h = home.get(l.key);
+    const g = h && find(l.key);
+    if (!g) continue;
+    const [sx, sy] = shift?.(l.key) ?? [0, 0];
+    const dx = l.box.x - h.box.x + sx;
+    const dy = l.box.y - h.box.y + sy;
+    // a name moves in whole steps of a tenth of a pixel, so its letters stay crisp and don't shimmer
+    if (dx || dy || g.hasAttribute("transform")) set(g, "transform", `translate(${dx.toFixed(1)} ${dy.toFixed(1)})`);
+  }
+}
 
 function DiagramView({ item, refFn, onAsk }: Props) {
   const [fontsIn, setFontsIn] = useState(0);
@@ -361,7 +573,75 @@ function DiagramView({ item, refFn, onAsk }: Props) {
       live = false;
     };
   }, []);
-  const D = useMemo(() => layoutDiagram(item as unknown as DiaSpec, dgMeasure), [item, fontsIn]); // eslint-disable-line react-hooks/exhaustive-deps
+  const spec = item as unknown as DiaSpec;
+  const [params, setParam] = useParams(item);
+  const play = useMemo(() => playOf(item, hasFormulas(spec)), [item]); // eslint-disable-line react-hooks/exhaustive-deps
+  const motion = useMemo(() => {
+    const m = readMotion(spec, play, params);
+    const { plan, first } = planMotion(m, play, dgMeasure);
+    return { m, plan, first, trails: trailsOf(spec, m, play, plan) };
+  }, [item, params, fontsIn]); // eslint-disable-line react-hooks/exhaustive-deps
+  const D = motion.first;
+  const moves = motion.m.moves ? play : null;
+  const host = useRef<HTMLElement | null>(null);
+  const svg = useRef<SVGSVGElement>(null);
+  const moment = useRef<Moment | null>(null);
+  // What is on screen right now, so the next step's change can start from it.
+  const shown = useRef<{ spec: DiaSpec; plan: DiaPlan; D: DiaLayout } | null>(null);
+  const change = useRef<{ from: { spec: DiaSpec; plan: DiaPlan; D: DiaLayout }; k: number; labels: Map<string, [number, number]> } | null>(null);
+  const paint = () => {
+    if (!svg.current) return;
+    const { m, plan, first, trails } = motion;
+    const now = moment.current;
+    const target = m.at(now && moves ? now.v : play?.from ?? 0);
+    const c = change.current;
+    const e = c ? easeOut(c.k) : 1;
+    const s = c ? between(c.from.spec, target, e) : target;
+    const p = c ? planBetween(c.from.plan, plan, e) : plan;
+    const L = poseDiagram(s, p, dgMeasure);
+    paintDiagram(svg.current, first, L, c ? (k) => (c.labels.get(k) ?? [0, 0]).map((x) => x * (1 - e)) as [number, number] : undefined);
+    for (const t of trails) svg.current.querySelector(`[data-trail="${CSS.escape(t.key)}"]`)?.setAttribute("d", t.upTo(!now ? 0 : m.closed && now.lap > 0 ? 1 : now.u));
+    if (now || !moves)
+      m.readouts.forEach((r, i) => {
+        const el = host.current?.querySelector(`[data-read="${i}"]`);
+        const text = readNum(r.at(now ? now.v : play?.from ?? 0), r.digits);
+        if (el && el.textContent !== text) el.textContent = text;
+      });
+    shown.current = { spec: s, plan: p, D: L };
+  };
+  useMotion(moves, motion.m.closed, host, (m) => {
+    moment.current = m;
+    paint();
+  });
+  // A step that moves, turns or resizes something: it glides there from where it is.
+  useLayoutEffect(() => {
+    moment.current = moves ? clockFor(moves).now : null;
+    const was = shown.current;
+    change.current = null;
+    const el = host.current;
+    if (was && el?.dataset.go && !lessMotion()) {
+      const now = moment.current;
+      const next = poseDiagram(motion.m.at(now && moves ? now.v : play?.from ?? 0), motion.plan, dgMeasure);
+      if (differs(was.D, next)) {
+        const old = new Map(was.D.labels.map((l) => [l.key, l.box]));
+        const labels = new Map<string, [number, number]>();
+        for (const l of next.labels) {
+          const o = old.get(l.key);
+          if (o) labels.set(l.key, [o.x + o.w / 2 - l.box.x - l.box.w / 2, o.y - l.box.y]);
+        }
+        change.current = { from: was, k: 0, labels };
+      }
+    }
+    paint();
+    if (!change.current) return;
+    return onFrame((dt) => {
+      const c = change.current;
+      if (!c || c.k >= 1) return;
+      c.k = Math.min(1, c.k + dt / MOVE_MS);
+      if (c.k >= 1) change.current = null;
+      paint();
+    });
+  }, [motion]); // eslint-disable-line react-hooks/exhaustive-deps
   const ask = useAsk(item, onAsk);
   const mid = useRef(`d${Math.random().toString(36).slice(2, 8)}`).current;
   // What is already drawn stays still; only what's new draws itself in, in order.
@@ -381,8 +661,25 @@ function DiagramView({ item, refFn, onAsk }: Props) {
     return { id, label: p?.label ?? p?.text };
   };
   return (
-    <div ref={refFn} data-id={item.id} className="node widget w-diagram" {...ask}>
-      <svg width={D.W} height={D.H} viewBox={`0 0 ${D.W} ${D.H}`} className="w-svg">
+    <div
+      ref={(el) => {
+        host.current = el;
+        refFn(el);
+      }}
+      data-id={item.id}
+      className="node widget w-diagram"
+      {...ask}
+    >
+      {motion.m.readouts.length > 0 && (
+        <div className="w-vars w-reads">
+          {motion.m.readouts.map((r, i) => (
+            <span key={r.name} className="w-var">
+              {r.name} <b data-read={i}>{readNum(r.at(play?.from ?? 0), r.digits)}</b> {r.unit}
+            </span>
+          ))}
+        </div>
+      )}
+      <svg ref={svg} width={D.W} height={D.H} viewBox={`0 0 ${D.W} ${D.H}`} className="w-svg">
         <defs>
           <pattern id={`${mid}-h`} width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <line x1="0" y1="0" x2="0" y2="7" stroke={INK} strokeOpacity="0.32" strokeWidth="1.3" />
@@ -391,11 +688,14 @@ function DiagramView({ item, refFn, onAsk }: Props) {
             <path d="M0 0L10 5L0 10z" fill="context-stroke" />
           </marker>
         </defs>
+        {motion.trails.map((t) => (
+          <path key={`trail:${t.key}`} data-trail={t.key} className="dg-trail" fill="none" stroke={col(t.color)} />
+        ))}
         {D.streams.map((s) => {
           const c = col(s.color, STROKES.blue);
           const dur = `${(1.6 / s.speed).toFixed(2)}s`;
           return (
-            <g key={s.key} className={`dg-flow ${s.dim ? "dg-dim" : ""}`} style={{ animationDelay: delay(s.key) }}>
+            <g key={s.key} data-k={s.key} className={`dg-flow ${s.dim ? "dg-dim" : ""}`} style={{ animationDelay: delay(s.key) }}>
               <path d={s.d} fill="none" stroke={FILLS[s.color] ?? FILLS.blue} strokeOpacity={0.75} strokeWidth={s.width} strokeLinecap="round" strokeLinejoin="round" />
               <path d={s.d} fill="none" stroke={c} strokeWidth={Math.max(3, s.width * 0.42)} strokeLinecap="round" strokeDasharray="0 15" className="dg-dots" style={{ animationDuration: dur }} />
               <path
@@ -417,6 +717,7 @@ function DiagramView({ item, refFn, onAsk }: Props) {
           return (
             <g
               key={s.key}
+              data-k={s.key}
               className={`dg-part ${s.state ? `dg-${s.state}` : ""} ${s.dim ? "dg-dim" : ""}`}
               style={{ animationDelay: delay(s.key), transformOrigin: `${s.cx}px ${s.cy}px` }}
               onClick={partAsk(label, id)}
@@ -443,18 +744,14 @@ function DiagramView({ item, refFn, onAsk }: Props) {
         })}
         {D.arrows.map((a) => {
           const c = col(a.color, STROKES.red);
-          const len = Math.hypot(a.x1 - a.x0, a.y1 - a.y0) || 1;
-          const ux = (a.x1 - a.x0) / len;
-          const uy = (a.y1 - a.y0) / len;
-          const hx = a.x1 - ux * 13;
-          const hy = a.y1 - uy * 13;
+          const { hx, hy, head } = arrowShape(a);
           return (
-            <g key={a.key} className={`dg-force ${a.dim ? "dg-dim" : ""}`} style={{ animationDelay: delay(a.key), transformOrigin: `${a.x0}px ${a.y0}px` }}>
+            <g key={a.key} data-k={a.key} className={`dg-force ${a.dim ? "dg-dim" : ""}`} style={{ animationDelay: delay(a.key), transformOrigin: `${a.x0}px ${a.y0}px` }}>
               <circle cx={a.x0} cy={a.y0} r={4.2} fill={c} stroke={INK} strokeWidth={1.4} />
               <line x1={a.x0} y1={a.y0} x2={hx} y2={hy} stroke={INK} strokeWidth={7.5} strokeLinecap="round" />
               <line x1={a.x0} y1={a.y0} x2={hx} y2={hy} stroke={c} strokeWidth={4.5} strokeLinecap="round" />
               <path
-                d={`M${a.x1} ${a.y1}L${hx - uy * 9} ${hy + ux * 9}L${hx + uy * 9} ${hy - ux * 9}Z`}
+                d={head}
                 fill={c}
                 stroke={INK}
                 strokeWidth={1.6}
@@ -467,7 +764,7 @@ function DiagramView({ item, refFn, onAsk }: Props) {
           const c = l.kind === "part" || l.kind === "text" ? INK : col(l.color);
           const { id, label } = l.kind === "part" ? partOf(l.key.slice(2)) : { id: undefined, label: undefined };
           return (
-            <g key={l.key} className={`dg-label dg-l-${l.kind} ${l.dim ? "dg-dim" : ""}`} onClick={partAsk(label, id)}>
+            <g key={l.key} data-k={l.key} className={`dg-label dg-l-${l.kind} ${l.dim ? "dg-dim" : ""}`} onClick={partAsk(label, id)}>
               {l.leader && (
                 <>
                   <line x1={l.leader[0]} y1={l.leader[1]} x2={l.leader[2]} y2={l.leader[3]} className="dg-leader" />
@@ -487,6 +784,8 @@ function DiagramView({ item, refFn, onAsk }: Props) {
           </text>
         )}
       </svg>
+      {moves && <PlayBar play={moves} />}
+      <Sliders specs={slidersOf(item).filter((s) => s.name !== play?.name)} values={params} onChange={setParam} />
       {item.text && <div className="graph-label">{item.text}</div>}
     </div>
   );
@@ -711,6 +1010,7 @@ function TransformView({ item, refFn, onAsk }: Props) {
     </div>
   );
 }
+const readNum = (v: number, digits: number) => (Math.abs(v) < 0.5 * 10 ** -digits ? 0 : v).toFixed(digits).replace("-", "−");
 const fmtN = (v: number) => String(+v.toFixed(3));
 
 // ---------------------------------------------------------------- 3D plots

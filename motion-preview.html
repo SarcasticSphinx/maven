@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Maven motion preview</title>
+    <style>html { background: #7d8799 !important; }</style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>window.__noAutoLesson = true; window.__noAutoTalk = true;</script>
+    <script type="module">
+      // Things that move on the board (src/board/motion.ts).
+      // ?w=pendulum | projectile | piston | along | wave-graph | unit-circle | step-moves
+      import "/src/dev/mock.ts";
+      import "/src/board/main.tsx";
+      import { MOTION } from "/src/dev/lessons.ts";
+      const all = MOTION;
+      const want = new URLSearchParams(location.search).get("w");
+      const lesson = want ? all[want] : all.pendulum;
+      setTimeout(() => {
+        const emit = window.__mavenEmitEvent;
+        emit("board:open", { phase: "capturing", app: "Safari", from: [40, 40] });
+        emit("board:open", { phase: "context", selection: want ?? "everything", app: "Safari" });
+        emit("lesson:start", { id: "M1", mode: "visualize", selection: want ?? "all", model: "Claude Haiku 5.5", title: want ?? "CS + maths" });
+        lesson.forEach((step, index) => setTimeout(() => emit("lesson:step", { id: "M1", index, step }), 200 + index * 1800));
+        setTimeout(() => emit("lesson:done", { id: "M1", cost: 0.004, ttft_ms: 900, spend: 0.1, cap: 1 }), 400 + lesson.length * 1800);
+      }, 400);
+    </script>
+  </body>
+</html>

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { PlotAxis, PlotMark, PlotSeries } from "../board/plot";
+import type { PlotAxis, PlotFollow, PlotMark, PlotSeries } from "../board/plot";
 
 export type Picture = { url: string; width: number; height: number; page: string; title: string; credit: string };
 
@@ -18,6 +18,8 @@ export type BoardItem = {
   series?: PlotSeries[]; // curves from formulas ("expr") or "points"
   params?: Record<string, number>; // named numbers the formulas use
   marks?: PlotMark[]; // labelled reference lines
+  follow?: PlotFollow[] | PlotFollow; // dots that ride on the curves
+  play?: unknown; // what moves by itself (see board/motion.ts)
   rows?: string[][];
   label?: string;
   shape?: string; // rect, ellipse, diamond, triangle, hexagon, parallelogram, cylinder, cloud, document, person, note

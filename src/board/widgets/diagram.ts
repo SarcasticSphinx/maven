@@ -33,6 +33,11 @@ export type DiaPart = {
   text?: string;
   state?: string; // hot | active | ok | bad | dim | ghost
   anim?: string; // spin | pulse | bob | shake
+  about?: unknown; // the pivot "rot" turns round (its own centre when left out)
+  move?: unknown; // [dx, dy]: the whole part shifted (usually a formula, see motion)
+  along?: unknown; // a flow's id or points: the part travels along it while the picture plays
+  turn?: boolean; // along: it also points the way it is going
+  trail?: boolean; // leaves its path behind it
 };
 export type DiaForce = { id?: string; at?: unknown; dir?: unknown; len?: number; label?: string; color?: string };
 export type DiaFlow = { id?: string; pts?: unknown; label?: string; color?: string; speed?: number; width?: number; smooth?: boolean };
@@ -44,6 +49,11 @@ export type DiaSpec = {
   flows?: DiaFlow[];
   focus?: unknown;
   remove?: unknown;
+  // motion (widgets/moving.ts): any number above may be a formula of the played value
+  play?: unknown;
+  vars?: Record<string, unknown>;
+  params?: Record<string, number>;
+  show?: unknown; // live numbers: [["speed", "abs(v)", "m/s"]]
 };
 
 export type Box = { x: number; y: number; w: number; h: number };
@@ -161,9 +171,10 @@ function springPts(a: Pt, b: Pt, coils: number): Pt[] {
 }
 
 /** Smooth path through points (Catmull-Rom as cubic Béziers). */
-export function smoothPath(p: Pt[], closed: boolean): string {
+export function smoothPath(p: Pt[], closed: boolean, digits = 10): string {
+  const r1 = (n: number) => Math.round(n * digits) / digits;
   const n = p.length;
-  if (n < 3) return linePath(p, closed);
+  if (n < 3) return linePath(p, closed, digits);
   const at = (i: number) => (closed ? p[(i + n) % n] : p[Math.max(0, Math.min(n - 1, i))]);
   let d = `M${r1(p[0][0])} ${r1(p[0][1])}`;
   const last = closed ? n : n - 1;
@@ -178,9 +189,9 @@ export function smoothPath(p: Pt[], closed: boolean): string {
   }
   return closed ? d + "Z" : d;
 }
-const r1 = (n: number) => Math.round(n * 10) / 10;
-function linePath(p: Pt[], closed: boolean): string {
+export function linePath(p: Pt[], closed: boolean, digits = 10): string {
   if (!p.length) return "";
+  const r1 = (n: number) => Math.round(n * digits) / digits;
   return p.map((q, i) => `${i ? "L" : "M"}${r1(q[0])} ${r1(q[1])}`).join("") + (closed ? "Z" : "");
 }
 
@@ -222,7 +233,11 @@ function segHitsBox(a: Pt, b: Pt, r: Box): boolean {
 }
 /** Do two segments properly cross? */
 function segCross(a: Pt, b: Pt, c: Pt, d: Pt): boolean {
-  const o = (p: Pt, q: Pt, r: Pt) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+  // touching (a leader starting where an arrow does) is not crossing, whatever the rounding says
+  const o = (p: Pt, q: Pt, r: Pt) => {
+    const v = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    return Math.abs(v) < 1e-6 ? 0 : Math.sign(v);
+  };
   return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
 }
 /** Is a point inside a polygon (any shape, even-odd)? */
@@ -254,9 +269,26 @@ function bboxOf(p: Pt[]): Box {
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
+/** World to screen: one scale for both axes, y up. */
+export type DiaFrame = { k: number; x: number; y: number };
+/** Where each label sits at any moment: moved along with what it names, or the same spot on its arrow or stream. */
+type Place = { kind: "with"; dx: number; dy: number } | { kind: "spot"; i: number };
+export type DiaPlan = { frame: DiaFrame; W: number; H: number; places: Map<string, Place>; span: number };
+
 type Built = { key: string; id?: string; world: Pt[]; closed: boolean; smooth: boolean; part: DiaPart; order: number };
 
-export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure): DiaLayout {
+type World = {
+  built: Built[];
+  flows: DiaFlow[];
+  forces: DiaForce[];
+  nParts: number;
+  centre: Map<string, Pt>;
+  dimmed: (id?: string) => boolean;
+  errors: string[];
+};
+
+/** Every part of the drawing in world coordinates. */
+function buildWorld(spec: DiaSpec): World {
   const errors: string[] = [];
   const parts = (Array.isArray(spec.parts) ? spec.parts : []).filter((p) => p && typeof p === "object").slice(0, 40);
   const forces = (Array.isArray(spec.forces) ? spec.forces : []).filter((p) => p && typeof p === "object").slice(0, 12);
@@ -275,12 +307,14 @@ export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure
     let closed = true;
     let smooth = !!p.smooth;
     const rot = num(p.rot) ?? 0;
+    const pivot = pt(p.about);
+    const shift = pt(p.move);
     if (shape === "rect" || shape === "box" || shape === "square") {
       const s = size2(p.size, p.r);
-      if (c && s) world = roundRectPts(c, s[0], s[1], Math.min(s[0], s[1]) * 0.08).map((q) => rotate(q, c, rot));
+      if (c && s) world = roundRectPts(c, s[0], s[1], Math.min(s[0], s[1]) * 0.08).map((q) => rotate(q, pivot ?? c, rot));
     } else if (shape === "circle" || shape === "ellipse" || shape === "oval") {
       const s = shape === "circle" ? size2(p.r ? 2 * p.r : p.size) : size2(p.size, p.r);
-      if (c && s) world = ellipsePts(c, s[0] / 2, s[1] / 2).map((q) => rotate(q, c, rot));
+      if (c && s) world = ellipsePts(c, s[0] / 2, s[1] / 2).map((q) => rotate(q, pivot ?? c, rot));
     } else if (shape === "poly" || shape === "polygon" || shape === "path" || shape === "blob") {
       world = pts(p.pts);
       if (world.length < 3) world = [];
@@ -306,45 +340,76 @@ export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure
       errors.push(`part ${p.id ?? i}: needs ${shape === "line" ? "2+ pts" : shape === "poly" ? "3+ pts" : "at and size"}`);
       return;
     }
-    const b = bboxOf(world);
-    const mid: Pt = c ?? [b.x + b.w / 2, b.y + b.h / 2];
+    let b = bboxOf(world);
+    let mid: Pt = c ?? [b.x + b.w / 2, b.y + b.h / 2];
+    const turned = shape === "rect" || shape === "box" || shape === "square" || shape === "circle" || shape === "ellipse" || shape === "oval";
+    // points turn round the pivot, or their own middle
+    if (rot && !turned) world = world.map((q) => rotate(q, pivot ?? mid, rot));
+    if (rot && pivot) mid = rotate(mid, pivot, rot);
+    if (shift) {
+      world = world.map((q): Pt => [q[0] + shift[0], q[1] + shift[1]]);
+      mid = [mid[0] + shift[0], mid[1] + shift[1]];
+    }
+    if (rot || shift) b = bboxOf(world);
     if (p.id) centre.set(p.id, mid);
     built.push({ key, id: p.id, world, closed, smooth, part: { ...p, shape }, order: i });
   });
+  return { built, flows, forces, nParts: parts.length, centre, dimmed, errors };
+}
 
-  const anchorOf = (v: unknown): Pt | null => (typeof v === "string" ? centre.get(v) ?? null : pt(v));
+/** Where each named part's middle is, in world coordinates (for trails). */
+export function centresOf(spec: DiaSpec): Map<string, Pt> {
+  return buildWorld(spec).centre;
+}
 
-  // ---- world bounds (the drawing, force tips, flows), or the lesson's own view
-  const all: Pt[] = built.flatMap((b) => b.world);
-  for (const fl of flows) all.push(...pts(fl.pts));
-  let wb = all.length ? bboxOf(all) : { x: -1, y: -1, w: 2, h: 2 };
-  const fixed = Array.isArray(spec.view) && spec.view.length === 4 && spec.view.every((v) => num(v) !== null) ? (spec.view as unknown[]).map((v) => num(v) as number) : null;
-  if (fixed && fixed[2] > fixed[0] && fixed[3] > fixed[1]) wb = { x: fixed[0], y: fixed[1], w: fixed[2] - fixed[0], h: fixed[3] - fixed[1] };
-  const span = Math.max(wb.w, wb.h, 1e-6);
-  const forceLen = (f: DiaForce) => {
-    const l = num(f.len);
-    return l !== null && l > 0 ? l : span * 0.22;
-  };
-  const forceEnds: { f: DiaForce; a: Pt; b: Pt; i: number }[] = [];
-  forces.forEach((f, i) => {
+function forcesOf(w: World, span: number, errors: string[] = []): { f: DiaForce; a: Pt; b: Pt; i: number }[] {
+  const anchorOf = (v: unknown): Pt | null => (typeof v === "string" ? w.centre.get(v) ?? null : pt(v));
+  const out: { f: DiaForce; a: Pt; b: Pt; i: number }[] = [];
+  w.forces.forEach((f, i) => {
     const a = anchorOf(f.at);
     const d = dirOf(f.dir);
     if (!a || !d) {
       errors.push(`force ${f.label ?? i}: needs at and dir`);
       return;
     }
-    const l = forceLen(f);
-    forceEnds.push({ f, a, b: [a[0] + d[0] * l, a[1] + d[1] * l], i });
+    const n = num(f.len);
+    const l = n !== null && n > 0 ? n : span * 0.22;
+    out.push({ f, a, b: [a[0] + d[0] * l, a[1] + d[1] * l], i });
   });
-  if (!fixed) {
-    const ext = [...all, ...forceEnds.flatMap((e) => [e.a, e.b])];
+  return out;
+}
+
+/** The part of the world every moment of the drawing fits in (or the lesson's own view), and its scale. */
+function frameOf(view: unknown, worlds: World[]): { frame: DiaFrame; span: number } {
+
+  const all: Pt[] = worlds.flatMap((w) => [...w.built.flatMap((b) => b.world), ...w.flows.flatMap((fl) => pts(fl.pts))]);
+  let wb = all.length ? bboxOf(all) : { x: -1, y: -1, w: 2, h: 2 };
+  const fixed = Array.isArray(view) && view.length === 4 && view.every((v) => num(v) !== null) ? (view as unknown[]).map((v) => num(v) as number) : null;
+  if (fixed && fixed[2] > fixed[0] && fixed[3] > fixed[1]) wb = { x: fixed[0], y: fixed[1], w: fixed[2] - fixed[0], h: fixed[3] - fixed[1] };
+  const span = Math.max(wb.w, wb.h, 1e-6);
+  if (!fixed || worlds.length > 1) {
+    const ext = [...all, ...worlds.flatMap((w) => forcesOf(w, span).flatMap((e) => [e.a, e.b]))];
+    // something that moves out of the given view widens it: it must stay in sight
+    if (fixed) ext.push([wb.x, wb.y], [wb.x + wb.w, wb.y + wb.h]);
     if (ext.length) wb = bboxOf(ext);
   }
   if (wb.w < 1e-6) wb = { ...wb, x: wb.x - 1, w: 2 };
   if (wb.h < 1e-6) wb = { ...wb, y: wb.y - 1, h: 2 };
   // one scale for both axes: shapes keep their real proportions
   const k = Math.min(MAX_W / wb.w, MAX_H / wb.h, 400);
-  const S = (q: Pt): Pt => [(q[0] - wb.x) * k, (wb.y + wb.h - q[1]) * k];
+  return { frame: { k, x: -wb.x * k, y: (wb.y + wb.h) * k }, span };
+}
+
+type Req = { key: string; text: string; kind: DiaLabel["kind"]; color: string; anchor: Pt; cands: Pt[]; own?: string; ownLine?: number; dim: boolean; order: number; leader: boolean };
+type Scene = { shapes: DiaShape[]; arrows: DiaArrow[]; streams: DiaStream[]; solids: { poly: Pt[]; bb: Box; id?: string }[]; lines: Pt[][]; reqs: Req[]; errors: string[] };
+
+/** One moment of the drawing on screen, and what wants a label. `fine`: hundredths of a pixel, for smooth movement. */
+function drawWorld(w: World, frame: DiaFrame, span: number, measure: TextMeasure, fine: boolean): Scene {
+  const { built, flows, forces, dimmed } = w;
+  const errors = w.errors.slice();
+  const digits = fine ? 100 : 10;
+  const S = (q: Pt): Pt => [q[0] * frame.k + frame.x, frame.y - q[1] * frame.k];
+  const forceEnds = forcesOf(w, span, errors);
 
   // ---- screen geometry
   const shapes: DiaShape[] = [];
@@ -363,7 +428,7 @@ export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure
     const color = typeof p.color === "string" ? p.color : b.closed ? "gray" : "ink";
     shapes.push({
       key: b.key,
-      d: b.smooth ? smoothPath(sp, b.closed) : linePath(sp, b.closed),
+      d: b.smooth ? smoothPath(sp, b.closed, digits) : linePath(sp, b.closed, digits),
       closed: b.closed,
       color,
       fill: b.closed && !outline ? (typeof p.fill === "string" ? p.fill : color) : null,
@@ -385,7 +450,7 @@ export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure
     const A = S(a);
     const B = S(b);
     lines.push([A, B]);
-    return { key: f.id ? `f:${f.id}` : `f#${i}`, x0: A[0], y0: A[1], x1: B[0], y1: B[1], color: typeof f.color === "string" ? f.color : "red", dim: dimmed(f.id), order: parts.length + i };
+    return { key: f.id ? `f:${f.id}` : `f#${i}`, x0: A[0], y0: A[1], x1: B[0], y1: B[1], color: typeof f.color === "string" ? f.color : "red", dim: dimmed(f.id), order: w.nParts + i };
   });
   const streams: DiaStream[] = [];
   flows.forEach((fl, i) => {
@@ -399,12 +464,12 @@ export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure
     const ang = Math.atan2(q[n - 1][1] - q[n - 2][1], q[n - 1][0] - q[n - 2][0]);
     streams.push({
       key: fl.id ? `w:${fl.id}` : `w#${i}`,
-      d: fl.smooth === false ? linePath(q, false) : smoothPath(q, false),
+      d: fl.smooth === false ? linePath(q, false, digits) : smoothPath(q, false, digits),
       color: typeof fl.color === "string" ? fl.color : "blue",
       speed: Math.max(0.2, Math.min(4, num(fl.speed) ?? 1)),
       width: Math.max(2, Math.min(24, num(fl.width) ?? 9)),
       dim: dimmed(fl.id),
-      order: parts.length + forces.length + i,
+      order: w.nParts + forces.length + i,
       end: [q[n - 1][0], q[n - 1][1], ang],
     });
   });
@@ -413,9 +478,8 @@ export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure
   const drawn: Pt[] = [...solids.flatMap((s) => s.poly), ...lines.flat(), ...textItems.map((t) => t.at)];
   const draw = bboxOf(drawn.length ? drawn : [[0, 0], [1, 1]]);
   const mid: Pt = [draw.x + draw.w / 2, draw.y + draw.h / 2];
-  type Req = { key: string; text: string; kind: DiaLabel["kind"]; color: string; anchor: Pt; cands: Pt[]; own?: string; ownLine?: number; dim: boolean; order: number; leader: boolean };
   const reqs: Req[] = [];
-  const wOf = (t: string) => Math.ceil(measure(t)) + 2 * LABEL_PAD;
+  const wOf = (t: string) => widthOf(t, measure);
   const ring = (a: Pt, w: number, h: number, gap: number): Pt[] => {
     const out: Pt[] = [];
     for (const r of [gap, gap * 2.2, gap * 3.6])
@@ -514,42 +578,74 @@ export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure
     reqs.push({ key: `l:${s.key}`, text: label, kind: "flow", color: s.color, anchor: q[0], cands, ownLine: lines.length - streams.length + i, dim: s.dim, order: s.order, leader: false });
   });
 
-  // greedy placement: forces and flows sit by their arrows, part names go where they cover nothing
-  const placed: Box[] = [];
-  const labels: DiaLabel[] = [];
+  return { shapes, arrows, streams, solids, lines, reqs, errors };
+}
+
+const widthOf = (t: string, measure: TextMeasure) => Math.ceil(measure(t)) + 2 * LABEL_PAD;
+/** Names of parts travel with them; a force's or flow's name keeps its spot on the arrow or stream. */
+const boxFor = (r: Req, p: Place | undefined, w: number): Box => {
+  const c: Pt = !p ? r.anchor : p.kind === "with" ? [r.anchor[0] + p.dx, r.anchor[1] + p.dy] : r.cands[Math.min(p.i, r.cands.length - 1)];
+  return { x: c[0] - w / 2, y: c[1] - LABEL_H / 2, w, h: LABEL_H };
+};
+
+/**
+ * Place every label once, so that it covers nothing at any of the given
+ * moments (one, for a drawing that stands still): forces and flows sit by
+ * their arrows, part names go where they are clear.
+ */
+function placeLabels(scenes: Scene[], measure: TextMeasure): Map<string, Place> {
+  const placed: Box[][] = scenes.map(() => []);
+  const places = new Map<string, Place>();
   const prio = (r: Req) => (r.kind === "force" ? 0 : r.kind === "flow" ? 1 : r.kind === "text" ? 2 : 3);
-  for (const r of reqs.slice().sort((a, b) => prio(a) - prio(b) || a.order - b.order)) {
-    const w = wOf(r.text);
-    let best: { b: Box; cost: number } | null = null;
+  const at = scenes.map((s) => new Map(s.reqs.map((r) => [r.key, r])));
+  for (const r of scenes[0].reqs.slice().sort((a, b) => prio(a) - prio(b) || a.order - b.order)) {
+    const w = widthOf(r.text, measure);
+    let best: { p: Place; cost: number } | null = null;
     r.cands.forEach((c, ci) => {
       if (best && best.cost === 0) return;
-      const b: Box = { x: c[0] - w / 2, y: c[1] - LABEL_H / 2, w, h: LABEL_H };
-      const pad: Box = { x: b.x - 3, y: b.y - 3, w: b.w + 6, h: b.h + 6 };
+      const place: Place = r.kind === "force" || r.kind === "flow" ? { kind: "spot", i: ci } : { kind: "with", dx: c[0] - r.anchor[0], dy: c[1] - r.anchor[1] };
       let cost = ci * 0.6 + Math.hypot(c[0] - r.anchor[0], c[1] - r.anchor[1]) * (r.kind === "part" ? 0.08 : 0.2);
-      for (const t of placed) if (area(pad, t) > 0) cost += 1000 + area(pad, t);
-      for (const s of solids) {
-        const cv = covers(pad, s.poly, s.bb);
-        if (cv > 0) cost += (s.id && s.id === r.own ? 120 : 260) * cv + 40;
-      }
-      lines.forEach((ln, li) => {
-        if (li === r.ownLine) return;
-        for (let k2 = 0; k2 + 1 < ln.length; k2++)
-          if (segHitsBox(ln[k2], ln[k2 + 1], pad)) {
-            cost += 70;
-            break;
+      scenes.forEach((sc, si) => {
+        const q = at[si].get(r.key);
+        if (!q) return;
+        const b = boxFor(q, place, w);
+        const pad: Box = { x: b.x - 3, y: b.y - 3, w: b.w + 6, h: b.h + 6 };
+        for (const t of placed[si]) if (area(pad, t) > 0) cost += 1000 + area(pad, t);
+        for (const s of sc.solids) {
+          const cv = covers(pad, s.poly, s.bb);
+          if (cv > 0) cost += (s.id && s.id === r.own ? 120 : 260) * cv + 40;
+        }
+        sc.lines.forEach((ln, li) => {
+          if (li === q.ownLine) return;
+          for (let k2 = 0; k2 + 1 < ln.length; k2++)
+            if (segHitsBox(ln[k2], ln[k2 + 1], pad)) {
+              cost += 70;
+              break;
+            }
+        });
+        // a leader line shouldn't cut through a force arrow
+        if (r.leader)
+          for (const a of sc.arrows) {
+            const ex = Math.max(b.x, Math.min(b.x + b.w, q.anchor[0]));
+            const ey = Math.max(b.y, Math.min(b.y + b.h, q.anchor[1]));
+            if (segCross(q.anchor, [ex, ey], [a.x0, a.y0], [a.x1, a.y1])) cost += 90;
           }
       });
-      // a leader line shouldn't cut through a force arrow
-      if (r.leader)
-        for (const a of arrows) {
-          const ex = Math.max(b.x, Math.min(b.x + b.w, r.anchor[0]));
-          const ey = Math.max(b.y, Math.min(b.y + b.h, r.anchor[1]));
-          if (segCross(r.anchor, [ex, ey], [a.x0, a.y0], [a.x1, a.y1])) cost += 90;
-        }
-      if (!best || cost < best.cost) best = { b, cost };
+      if (!best || cost < best.cost) best = { p: place, cost };
     });
-    const b = (best as { b: Box; cost: number } | null)?.b ?? { x: r.anchor[0] - w / 2, y: r.anchor[1] - LABEL_H / 2, w, h: LABEL_H };
-    placed.push(b);
+    const p = (best as { p: Place; cost: number } | null)?.p;
+    if (p) places.set(r.key, p);
+    scenes.forEach((_, si) => {
+      const q = at[si].get(r.key);
+      if (q) placed[si].push(boxFor(q, p, w));
+    });
+  }
+  return places;
+}
+
+function labelsOf(sc: Scene, places: Map<string, Place>, measure: TextMeasure): DiaLabel[] {
+  return sc.reqs.map((r) => {
+    const b = boxFor(r, places.get(r.key), widthOf(r.text, measure));
     let leader: DiaLabel["leader"] = null;
     if (r.leader) {
       // from a dot on the part to the nearest edge of the label
@@ -557,37 +653,44 @@ export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure
       const ey = Math.max(b.y, Math.min(b.y + b.h, r.anchor[1]));
       if (Math.hypot(ex - r.anchor[0], ey - r.anchor[1]) > 8) leader = [r.anchor[0], r.anchor[1], ex, ey];
     }
-    labels.push({ key: r.key, text: r.text, box: b, kind: r.kind, color: r.color, leader, dim: r.dim, order: r.order });
-  }
+    return { key: r.key, text: r.text, box: b, kind: r.kind, color: r.color, leader, dim: r.dim, order: r.order };
+  });
+}
 
-  // ---- final size: everything in view, nothing cut off at the edge
-  const ext: Pt[] = [...solids.flatMap((s) => s.poly), ...lines.flat(), ...labels.flatMap((l) => [[l.box.x, l.box.y], [l.box.x + l.box.w, l.box.y + l.box.h]] as Pt[])];
+/**
+ * Lay a diagram out for all the given moments of its movement at once (one, if
+ * it stands still): one scale, one size and one place for every label that
+ * hold throughout, so nothing jumps, collides or leaves the picture on the way.
+ */
+export function planDiagram(moments: DiaSpec[], measure: TextMeasure = roughMeasure): DiaPlan {
+  const worlds = moments.map(buildWorld);
+  const { frame, span } = frameOf(moments[0].view, worlds);
+  const scenes = worlds.map((w) => drawWorld(w, frame, span, measure, false));
+  // the labels are weighed against every other moment; that is plenty, and quick
+  const few = scenes.length <= 15 ? scenes : scenes.filter((_, i) => i % 2 === 0);
+  const places = placeLabels(few, measure);
+  // final size: everything in view, nothing cut off at the edge
+  const ext: Pt[] = scenes.flatMap((sc) => [
+    ...sc.solids.flatMap((s) => s.poly),
+    ...sc.lines.flat(),
+    ...labelsOf(sc, places, measure).flatMap((l) => [[l.box.x, l.box.y], [l.box.x + l.box.w, l.box.y + l.box.h]] as Pt[]),
+  ]);
   const fb = ext.length ? bboxOf(ext) : { x: 0, y: 0, w: 100, h: 60 };
   const M = 12;
-  const ox = M - fb.x;
-  const oy = M - fb.y;
-  const shift = (d: string) => d.replace(/(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)/g, (_, x, y) => `${r1(Number(x) + ox)} ${r1(Number(y) + oy)}`);
-  for (const s of shapes) {
-    s.d = shift(s.d);
-    s.cx += ox;
-    s.cy += oy;
-  }
-  for (const a of arrows) {
-    a.x0 += ox;
-    a.x1 += ox;
-    a.y0 += oy;
-    a.y1 += oy;
-  }
-  for (const s of streams) {
-    s.d = shift(s.d);
-    s.end = [s.end[0] + ox, s.end[1] + oy, s.end[2]];
-  }
-  for (const l of labels) {
-    l.box = { ...l.box, x: l.box.x + ox, y: l.box.y + oy };
-    if (l.leader) l.leader = [l.leader[0] + ox, l.leader[1] + oy, l.leader[2] + ox, l.leader[3] + oy];
-  }
+  return { frame: { k: frame.k, x: frame.x + M - fb.x, y: frame.y + M - fb.y }, W: Math.ceil(fb.w + 2 * M), H: Math.ceil(fb.h + 2 * M), places, span };
+}
+
+/** One moment of a planned diagram. */
+export function poseDiagram(spec: DiaSpec, plan: DiaPlan, measure: TextMeasure = roughMeasure, fine = true): DiaLayout {
+  const sc = drawWorld(buildWorld(spec), plan.frame, plan.span, measure, fine);
+  const labels = labelsOf(sc, plan.places, measure);
+  const { shapes, arrows, streams, errors } = sc;
   if (!shapes.length && !arrows.length && !streams.length && !labels.length && !errors.length) errors.push("nothing to draw");
-  return { W: Math.ceil(fb.w + 2 * M), H: Math.ceil(fb.h + 2 * M), shapes, arrows, streams, labels, errors };
+  return { W: plan.W, H: plan.H, shapes, arrows, streams, labels, errors };
+}
+
+export function layoutDiagram(spec: DiaSpec, measure: TextMeasure = roughMeasure): DiaLayout {
+  return poseDiagram(spec, planDiagram([spec], measure), measure, false);
 }
 
 /** The same diagram sent again: parts, forces and flows with a known id change, new ones join, "remove" takes them away. */
@@ -606,5 +709,6 @@ export function mergeDiagram(a: Record<string, unknown>, b: Record<string, unkno
     }
     return out;
   };
-  return { ...a, ...b, parts: join("parts"), forces: join("forces"), flows: join("flows"), remove: undefined };
+  const both = (k: string) => (a[k] || b[k] ? { [k]: { ...(a[k] as object), ...(b[k] as object) } } : {});
+  return { ...a, ...b, ...both("vars"), ...both("params"), parts: join("parts"), forces: join("forces"), flows: join("flows"), remove: undefined };
 }

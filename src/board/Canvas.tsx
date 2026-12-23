@@ -29,7 +29,8 @@ import { cardSize, modelFrom, solve } from "./iso/solve";
 import { describe as describeScene, type SceneIn } from "./iso/spec";
 import { buildPlot, describeGraph, PLOT_H, PLOT_W, type GraphSpec } from "./plot";
 import { normalizeItem } from "./normalize";
-import { describeWidget, mergeWidget, Sliders, slidersOf, useParams, WIDGET_TYPES, WidgetNode } from "./widgets/Widgets";
+import { holdMotion, playOf, type Play } from "./motion";
+import { describeWidget, mergeWidget, PlayBar, Sliders, slidersOf, useMotion, useParams, WIDGET_TYPES, WidgetNode } from "./widgets/Widgets";
 import { describeStructure, type StructSpec } from "./widgets/structure";
 
 const NODE_TYPES = new Set(["write", "formula", "box", "graph", "table", "icon", "code", "sequence", "model3d", "scene", "image", ...WIDGET_TYPES]);
@@ -258,6 +259,7 @@ export const Canvas = forwardRef<CanvasHandle, { onGrow?: (width: number, height
       if (paused.current === on) return;
       paused.current = on;
       holdDrawing(on, pen.current);
+      holdMotion(on);
       for (const el of nodeEls.current.values()) el.querySelector<HTMLDivElement & { __iso?: SceneHandle }>(".iso-host")?.__iso?.pause(on);
       if (!on) {
         const due = heldActions.current;
@@ -1152,8 +1154,8 @@ export const askWhere = (it: BoardItem, board = "the board") => (it.type === "mo
  * through its points, as spikes for a spectrum or dots for samples) with its
  * name at its end, and labelled reference lines. Built by ./plot.
  */
-function drawPlot(s: SVGSVGElement, item: BoardItem) {
-  const m = buildPlot(item as GraphSpec);
+function drawPlot(s: SVGSVGElement, spec: GraphSpec) {
+  const m = buildPlot(spec);
   s.replaceChildren();
   s.setAttribute("width", String(m.W));
   s.setAttribute("height", String(m.H));
@@ -1206,7 +1208,80 @@ function drawPlot(s: SVGSVGElement, item: BoardItem) {
   m.marks.forEach((mk, k) => {
     if (mk.label) words(names, mk.label.text, mk.label.x, mk.label.y, mk.label.anchor, "g-name", colour(mk.color, STROKES.gray)).setAttribute("data-for", `m:${mk.label.text ?? k}`);
   });
+  const riders = sv("g", { class: "g-follow" }, s);
+  for (const f of m.follow) {
+    const col = colour(f.color, STROKES.blue);
+    const g = sv("g", {}, riders);
+    sv("path", { class: "g-foot", stroke: col, "stroke-width": 1.4, "stroke-dasharray": "3 4", fill: "none", opacity: 0.7 }, g);
+    sv("circle", { r: 6, fill: col, stroke: PAPER, "stroke-width": 2 }, g);
+    if (f.text) words(g, f.text, 0, 0, "start", "g-name", col);
+  }
+  placeRiders(riders, m);
   if (m.errors.length && !m.series.length) words(s, `couldn't plot: ${m.errors[0]}`, (x0 + x1) / 2, (y0 + y1) / 2, "middle", "g-error");
+}
+
+/** Move the dots that ride on the curves to where they are now. */
+function placeRiders(riders: Element, m: ReturnType<typeof buildPlot>) {
+  Array.from(riders.children).forEach((g, i) => {
+    const f = m.follow[i];
+    (g as SVGGElement).style.display = f ? "" : "none";
+    if (!f) return;
+    const [x, y] = [f.x.toFixed(2), f.y.toFixed(2)];
+    const [foot, dot, name] = Array.from(g.children);
+    foot.setAttribute("d", `M${x} ${y}V${f.foot}`);
+    dot.setAttribute("cx", x);
+    dot.setAttribute("cy", y);
+    if (!name) return;
+    const left = f.x > (m.box.x0 + m.box.x1) / 2;
+    name.setAttribute("text-anchor", left ? "end" : "start");
+    name.setAttribute("x", (f.x + (left ? -11 : 11)).toFixed(1));
+    name.setAttribute("y", Math.max(m.box.y0 + 10, f.y - 9).toFixed(1));
+  });
+}
+
+/** The same graph a moment later: its curves, marks and dots move, everything else stands still. */
+function movePlot(s: SVGSVGElement, m: ReturnType<typeof buildPlot>) {
+  const series = s.querySelectorAll<SVGGElement>("g.g-series");
+  m.series.forEach((sr, k) => {
+    const g = series[k];
+    const p = g?.querySelector<SVGPathElement>("path.g-line");
+    // a curve the pen is still drawing is left to the pen
+    if (!p || p.style.strokeDashoffset || p.getAttribute("d") === sr.d) return;
+    p.setAttribute("d", sr.d);
+    g.querySelectorAll("circle").forEach((c, i) => {
+      if (!sr.dots[i]) return;
+      c.setAttribute("cx", String(sr.dots[i][0]));
+      c.setAttribute("cy", String(sr.dots[i][1]));
+    });
+  });
+  const marks = s.querySelectorAll<SVGGElement>("g.g-mark");
+  m.marks.forEach((mk, k) => marks[k]?.querySelector("path")?.setAttribute("d", mk.d));
+  // names drift after their curves instead of hopping from one free spot to the next
+  const names = s.querySelectorAll<SVGTextElement>("g.g-labels text");
+  const want = [...m.series.filter((x) => x.label).map((x) => x.label!), ...m.marks.filter((x) => x.label).map((x) => x.label!)];
+  if (names.length === want.length)
+    want.forEach((l, i) => {
+      const t = names[i];
+      if (t.getAttribute("text-anchor") !== l.anchor) return;
+      for (const [k, v] of [["x", l.x], ["y", l.y]] as const) {
+        const at = Number(t.getAttribute(k));
+        if (Math.abs(v - at) > 0.2) t.setAttribute(k, (at + (v - at) * 0.14).toFixed(2));
+      }
+    });
+  const riders = s.querySelector("g.g-follow");
+  if (riders) placeRiders(riders, m);
+}
+
+/** A graph at one moment of what it plays, on axes that hold for all of it. */
+function playedGraph(item: BoardItem, params: Record<string, number>, play: Play | null): { at: (v: number) => GraphSpec; closed: boolean } {
+  const spec = { ...item, params } as GraphSpec;
+  if (!play) return { at: () => spec, closed: true };
+  const y = spec.axes?.y;
+  const models = Array.from({ length: 13 }, (_, i) => buildPlot({ ...spec, live: { name: play.name, v: play.from + ((play.to - play.from) * i) / 12 } }));
+  const fixed = Number.isFinite(Number(y?.from ?? NaN)) && Number.isFinite(Number(y?.to ?? NaN));
+  const axes = fixed ? spec.axes : { ...spec.axes, y: { ...y, from: Math.min(...models.map((m) => m.yRange[0])), to: Math.max(...models.map((m) => m.yRange[1])) } };
+  const shape = (m: (typeof models)[number]) => JSON.stringify([m.series.map((s) => s.d), m.marks.map((k) => k.d), m.follow.map((f) => [Math.round(f.x), Math.round(f.y)])]);
+  return { at: (v) => ({ ...spec, axes, live: { name: play.name, v } }), closed: shape(models[0]) === shape(models[12]) };
 }
 
 /**
@@ -1235,6 +1310,11 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
   const seqRef = useRef<SVGSVGElement>(null);
   // a graph's params, moved live by its sliders
   const [graphParams, setGraphParam] = useParams(item);
+  // ...or by itself, when the lesson plays one
+  const graphHost = useRef<HTMLElement | null>(null);
+  const graphNow = useRef<number | null>(null);
+  const graphPlay = useMemo(() => (item.type === "graph" ? playOf(item, !!item.follow) : null), [item]);
+  const graph = useMemo(() => (item.type === "graph" ? playedGraph(item, graphParams, graphPlay) : null), [item, graphParams, graphPlay]);
   // Click a drawing to ask about it (but not when selecting words to drill into).
   const ask = onAsk
     ? {
@@ -1297,8 +1377,19 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
   // Layout effect: the paths must exist before the canvas schedules them on the pen.
   useLayoutEffect(() => {
     if (item.type !== "graph" || !graphRef.current) return;
-    drawPlot(graphRef.current, { ...item, params: graphParams });
+    drawPlot(graphRef.current, graph!.at(graphNow.current ?? graphPlay?.from ?? 0));
   }, [item, graphParams]);
+  useMotion(
+    graphPlay,
+    graph?.closed ?? true,
+    graphHost,
+    (m) => {
+      graphNow.current = m.v;
+      if (graphRef.current && graph) movePlot(graphRef.current, buildPlot(graph.at(m.v)));
+    },
+    // drawn in: the pen has finished every curve
+    (el) => Array.from(el.querySelectorAll<SVGElement>("path.g-line, path.g-axis")).every((p) => !p.style.strokeDashoffset && !p.style.opacity),
+  );
 
   const ink = item.type === "write" && item.color && STROKES[item.color] ? { color: STROKES[item.color] } : {};
 
@@ -1382,9 +1473,17 @@ function Node({ item, refFn, onAsk }: { item: BoardItem; refFn: (el: HTMLElement
   }
   if (item.type === "graph") {
     return (
-      <div ref={refFn} data-id={item.id} className="node graph">
+      <div
+        ref={(el) => {
+          graphHost.current = el;
+          refFn(el);
+        }}
+        data-id={item.id}
+        className="node graph"
+      >
         <svg ref={graphRef} width={PLOT_W} height={PLOT_H} />
-        <Sliders specs={slidersOf(item)} values={graphParams} onChange={setGraphParam} />
+        {graphPlay && <PlayBar play={graphPlay} />}
+        <Sliders specs={slidersOf(item).filter((x) => x.name !== graphPlay?.name)} values={graphParams} onChange={setGraphParam} />
         {item.text && <div className="graph-label">{item.text}</div>}
       </div>
     );

@@ -129,6 +129,15 @@ async function runCase(name) {
         issues.push({ kind: "empty", what: `a part drew nothing visible: .${what}`, detail: `${(ink * 100).toFixed(2)}% ink` });
       }
     }
+    // a drawing that moves must be readable all the way through, not only at the start
+    if (await page.evaluate(() => !!document.querySelector(".w-play"))) {
+      for (const u of [0.13, 0.25, 0.4, 0.5, 0.63, 0.75, 0.9, 1]) {
+        await page.evaluate((x) => window.__vc.freeze(x), u);
+        const at = await page.evaluate((m) => window.__vc.audit(m), atMax);
+        for (const i of at.issues) if (i.kind !== "note" && !issues.some((o) => o.what === i.what)) issues.push({ ...i, detail: `${i.detail ?? ""} at ${Math.round(u * 100)}% of the movement` });
+      }
+      await page.evaluate(() => window.__vc.freeze(0.4));
+    }
     const file = `${name.replace(/[^a-z0-9]+/gi, "-")}.png`;
     await page.screenshot({ path: join(OUT, file) });
     return { name, issues, size: page.viewportSize(), file, stats: res.stats };

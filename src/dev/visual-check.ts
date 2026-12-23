@@ -5,7 +5,8 @@
 import "./mock";
 import "../board/main.tsx";
 import { audit, fingerprint } from "./visual-audit";
-import { DIAGRAM, MATH, VISUAL } from "./lessons";
+import { freezeMotion } from "../board/motion";
+import { DIAGRAM, MATH, MOTION, VISUAL } from "./lessons";
 import { EXTRA } from "./visual-cases";
 import { SAMPLES } from "./iso-samples";
 
@@ -23,6 +24,7 @@ async function fromPage(page: string, prefix: string): Promise<Record<string, St
 async function cases(): Promise<Record<string, Step[]>> {
   const all: Record<string, Step[]> = {};
   for (const [k, v] of Object.entries(MATH)) all[`math:${k}`] = v;
+  for (const [k, v] of Object.entries(MOTION)) all[`motion:${k}`] = v;
   all["visual:csrf"] = VISUAL.filter((s) => !("plan" in s));
   all["diagram:wing"] = DIAGRAM.slice(0, -2);
   all["diagram:engine"] = DIAGRAM.slice(-2);
@@ -34,7 +36,9 @@ async function cases(): Promise<Record<string, Step[]>> {
 
 const w = window as unknown as Record<string, unknown> & { __mavenEmitEvent: (e: string, p: unknown) => void };
 const state = { names: [] as string[], played: false, steps: 0 };
-w.__vc = { state, audit, fingerprint };
+// everything that plays stands still, and the check looks at it moment by moment
+freezeMotion(0);
+w.__vc = { state, audit, fingerprint, freeze: freezeMotion };
 
 const ready = (go: () => void) => (document.querySelector(".card") ? setTimeout(go, 300) : setTimeout(() => ready(go), 50));
 
