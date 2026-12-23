@@ -479,6 +479,27 @@ func segmentRestarted(prev: String, next: String, quietFor: TimeInterval) -> Boo
     return !prev.isEmpty && !next.isEmpty && quietFor >= 1.2 && next.count < prev.count && !first.isEmpty && !key(next).hasPrefix(first)
 }
 
+/// Words a spoken question doesn't end on ("the derivative of…", "how it works
+/// and…"). Words that do end questions ("explain this", "what is it for",
+/// "what does that do") are left out: those must not wait.
+let danglingWords: Set<String> = [
+    "a", "an", "the", "my", "your", "our", "their", "its", "every", "each", "of", "between", "than", "via",
+    "and", "or", "but", "because", "if", "when", "while", "where", "which", "who", "whose", "could", "would", "should",
+    "um", "uh", "umm", "uhh", "hmm", "er", "erm", "maybe", "also", "basically",
+]
+/// Only the start of a question when there is nothing before it but "what", "how"…
+let openers: Set<String> = ["is", "are", "was", "were", "does", "do", "did", "can", "about", "to"]
+
+/// Do the words so far sound like the middle of a sentence? Then a pause is
+/// them thinking, not the end.
+func soundsUnfinished(_ text: String) -> Bool {
+    let words = text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" }).map(String.init)
+    guard let last = words.last else { return false }
+    return words.count == 1 || danglingWords.contains(last) || (words.count == 2 && openers.contains(last))
+}
+/// How much longer to wait for the rest of an unfinished sentence.
+let unfinishedExtra = 1.2
+
 final class Listener {
     let engine = AVAudioEngine()
     var request: SFSpeechAudioBufferRecognitionRequest?
@@ -493,6 +514,8 @@ final class Listener {
     var lastChange = Date()
     var started = Date()
     var heard = false
+    /// The words so far sound like the middle of a sentence.
+    var unfinished = false
     var timer: Timer?
     var running = false
     var quietLimit = 2.6
@@ -521,7 +544,7 @@ final class Listener {
         }
         recognizer = rec
         quietLimit = quiet; pauseLimit = pause; maxTotal = total; hold = holding
-        text = ""; committed = ""; segment = ""; heard = false; finishing = false; restarts = []; started = Date(); lastChange = Date()
+        text = ""; committed = ""; segment = ""; heard = false; unfinished = false; finishing = false; restarts = []; started = Date(); lastChange = Date()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         input.removeTap(onBus: 0)
@@ -560,7 +583,7 @@ final class Listener {
                 else if self.heard && now.timeIntervalSince(self.lastChange) > 15 { self.stop(reason: "pause") }
             }
             else if !self.heard && now.timeIntervalSince(self.started) > self.quietLimit { self.stop(reason: "quiet") }
-            else if self.heard && now.timeIntervalSince(self.lastChange) > self.pauseLimit { self.stop(reason: "pause") }
+            else if self.heard && now.timeIntervalSince(self.lastChange) > self.pauseLimit + (self.unfinished ? unfinishedExtra : 0) { self.stop(reason: "pause") }
         }
         return nil
     }
@@ -611,6 +634,7 @@ final class Listener {
         if full != text {
             text = full
             heard = heard || !full.isEmpty
+            unfinished = soundsUnfinished(full)
             lastChange = Date()
             emit(["event": "listen_partial", "text": full, "sid": mine])
         }

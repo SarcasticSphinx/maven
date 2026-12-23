@@ -420,6 +420,13 @@ pub struct UsageRow {
     pub upstream: Option<String>,
 }
 
+/// One answer's waits (see turns.rs), next to usage.jsonl. Only times, no words.
+pub fn log_turn(row: &crate::turns::Row) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path("turns.jsonl")) {
+        let _ = writeln!(f, "{}", serde_json::to_string(row).unwrap_or_default());
+    }
+}
+
 pub fn log_usage(row: &UsageRow) {
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path("usage.jsonl")) {
         let _ = writeln!(f, "{}", serde_json::to_string(row).unwrap_or_default());
@@ -530,22 +537,21 @@ pub fn month_spend() -> f64 {
 /// Rolling 90 days.
 fn prune_usage() {
     let cutoff = Utc::now() - chrono::Duration::days(90);
-    let kept: Vec<String> = read("usage.jsonl")
-        .lines()
-        .filter(|l| {
-            serde_json::from_str::<UsageRow>(l)
-                .ok()
-                .and_then(|r| chrono::DateTime::parse_from_rfc3339(&r.ts).ok())
-                .map(|t| t > cutoff)
-                .unwrap_or(false)
-        })
-        .map(String::from)
-        .collect();
-    let mut body = kept.join("\n");
-    if !body.is_empty() {
-        body.push('\n');
+    for file in ["usage.jsonl", "turns.jsonl"] {
+        let kept: Vec<String> = read(file)
+            .lines()
+            .filter(|l| {
+                serde_json::from_str::<Value>(l)
+                    .ok()
+                    .and_then(|r| chrono::DateTime::parse_from_rfc3339(r["ts"].as_str()?).ok())
+                    .is_some_and(|t| t > cutoff)
+            })
+            .map(String::from)
+            .collect();
+        if !kept.is_empty() {
+            let _ = fs::write(path(file), kept.join("\n") + "\n");
+        }
     }
-    let _ = fs::write(path("usage.jsonl"), body);
 }
 
 // ---------------------------------------------------------------- knowledge memory

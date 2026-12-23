@@ -15,8 +15,10 @@ import { api, on } from "./api";
 
 type Target = { set?: (text: string) => void; done: (text: string) => void; quiet?: () => void; wait?: number; hold?: boolean };
 
-/** A pause this long ends what you're saying (hands-free). */
-export const PAUSE_S = 2.0;
+/** A pause this long ends what you're saying (hands-free). The helper waits
+ *  longer by itself when the words so far sound unfinished. Keep in step with
+ *  PAUSE_S in src-tauri/src/lib.rs. */
+export const PAUSE_S = 1.2;
 /** Let go sooner than this with nothing said: a tap, keep listening hands-free. */
 export const TAP_MS = 450;
 
@@ -70,7 +72,7 @@ export function useDictation(onError?: (msg: string) => void) {
     pendingRelease.current = null;
     setGot(false);
     setOn(true);
-    // Hands-free: up to 8 s to start talking, a 2 s pause ends it. Held: until let go.
+    // Hands-free: up to 8 s to start talking, a short pause ends it. Held: until let go.
     api
       .native("listen", { quiet: t.wait ?? 8, pause: PAUSE_S, max: t.hold ? 120 : 60, hold: !!t.hold, sid: mine })
       .then(() => {
