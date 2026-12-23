@@ -165,7 +165,7 @@ function Setup({ s, go }: { s: Settings; go: (t: Tab) => void }) {
           Open System Settings
         </button>
       </Step>
-      <Step done={anyKey} title="3. Add an API key" body="An OpenRouter or Anthropic key. Claude Haiku 5.5 is the default for quick lessons, Sonnet 5.5 for Expert; with only OpenRouter, Maven reaches the same models through it. Keys go into the macOS Keychain.">
+      <Step done={anyKey} title="3. Add an API key" body="An OpenRouter or Anthropic key. Claude Haiku 5.5 teaches by default (well under a cent a lesson); with only OpenRouter, Maven reaches the same model through it. Keys go into the macOS Keychain.">
         <button onClick={() => go("keys")}>Add key</button>
       </Step>
       <Step done={s.onboarded} title="4. Onboarding interview" body="8 spoken questions so lessons fit you. You approve every line of your profile (me.md).">
@@ -319,8 +319,8 @@ function Models({ s, save }: { s: Settings; save: (s: Settings) => void }) {
     ["quick", "Quick", "Default lesson, ~500 output tokens"],
     ["question", "Questions", "Follow-ups, with the lesson so far + board"],
     ["deeper", "Deeper", "Mechanism, edge cases, worked example"],
-    ["expert", "Expert", "Strongest model, for when Deeper isn't enough"],
-    ["visualize", "Visualize", "3D scenes and rich pictures. A stronger model here costs about 6 cents each; it falls back to Quick's model after 60% of the monthly cap"],
+    ["expert", "Expert", "For when Deeper isn't enough. By default the everyday model, thinking before it answers; a bigger model costs about 20 times more"],
+    ["visualize", "Visualize", "3D scenes and rich pictures. By default the everyday model, thinking before it draws. A bigger model here costs several cents each and falls back to Quick's model after 60% of the monthly cap"],
     ["utility", "Utility", "Summaries, Keep tags, interview drafting"],
     ["chat", "Small talk", "Greetings and chit-chat, with a short prompt and no screen reading. Pick a small fast model; anything that needs teaching is handed to the lesson model"],
   ];

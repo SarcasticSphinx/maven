@@ -14,7 +14,7 @@ First launch opens **Settings → Setup**:
 
 1. **Accessibility**: lets MAVEN read your selection and the text around it.
 2. **Screen Recording**: used only locally (Apple Vision OCR) for apps with no selectable text and to find where to draw on screen. macOS may ask you to relaunch MAVEN.
-3. **API key**: OpenRouter or Anthropic (Claude Haiku 5.5 for quick lessons, Sonnet 5.5 for Expert). With only an OpenRouter key, MAVEN reaches the same Claude models through OpenRouter, with prompt caching. Optional: Groq, Gemini. Keys go into the macOS Keychain.
+3. **API key**: OpenRouter or Anthropic (Claude Haiku 5.5 teaches; Expert and Visualize use it too, with thinking on). With only an OpenRouter key, MAVEN reaches the same Claude model through OpenRouter, with prompt caching. Optional: Groq, Gemini. Keys go into the macOS Keychain.
 4. **Onboarding interview**: 8 spoken questions → a draft `me.md` you approve line by line (or use the sample profile from the spec).
 5. **Chrome extension** (recommended): `chrome://extensions` → Developer mode → *Load unpacked* → `~/Maven/extension`.
 
@@ -92,7 +92,7 @@ First launch opens **Settings → Setup**:
 * **Streaming:** the model writes JSON Lines; a brace-matching scanner emits each step the moment it closes, so step 1 is spoken while later steps are still being generated.
 * **Caching:** system prompt + `me.md` + `examples.md`, then *Block A* (the document text, fixed per document in an in-memory reading buffer) are byte-identical across lookups in the same document → cache hits. *Block B* (mode, board, question, related terms, the local spot around the selection, selection) comes last.
   *Deviation from the spec:* the spec puts “text before/after the selection” in Block A, which would change on every lookup and defeat caching; MAVEN keeps the whole document (≤6,000 words) in Block A and the selection's local spot in Block B.
-* **Budget guard:** month-to-date spend from `usage.jsonl`; ≥90% of the cap → cheapest keyed model for everything; ≥100% → stops and says so.
+* **Budget guard:** month-to-date spend from `usage.jsonl`; ≥90% of the cap → cheapest keyed model for everything (a routed model that costs about the same stays); ≥100% → stops and says so.
 
 ## Build-phase status
 

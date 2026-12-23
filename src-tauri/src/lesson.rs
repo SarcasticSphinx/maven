@@ -290,7 +290,16 @@ pub fn route(state: &AppState, mode: &str) -> Result<Route> {
             .unwrap()
     };
 
-    let (key_name, model, note) = if cap > 0.0 && spent >= 0.9 * cap {
+    // A routed model that already costs about as little as the cheapest one stays:
+    // changing teacher would save next to nothing and make lessons worse.
+    let frugal = {
+        let (_, low) = cheapest();
+        keyed
+            .iter()
+            .find(|(k, m)| *k == wanted || m.same_as.as_deref() == Some(wanted.as_str()))
+            .is_some_and(|(_, m)| m.input + m.output <= 2.0 * (low.input + low.output))
+    };
+    let (key_name, model, note) = if cap > 0.0 && spent >= 0.9 * cap && !frugal {
         let (k, m) = cheapest();
         (k, m, Some(format!("Budget guard: ${spent:.2} of ${cap:.2} spent, using the cheapest model.")))
     } else if let Some((k, m)) = keyed.iter().find(|(k, _)| *k == wanted) {

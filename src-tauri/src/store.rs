@@ -201,9 +201,10 @@ impl Default for Routing {
             quick: "haiku".into(),
             question: "haiku".into(),
             deeper: "haiku".into(),
-            expert: "sonnet".into(),
+            // The same cheap model, allowed to think first: Sonnet and Sol cost 20x more.
+            expert: "haiku-think".into(),
             utility: "haiku".into(),
-            visualize: "sonnet".into(),
+            visualize: "haiku-think".into(),
             chat: "or-nano".into(),
         }
     }
@@ -373,12 +374,24 @@ fn default_models() -> ModelsConfig {
 /// added in newer MAVEN versions are filled in from the built-in defaults.
 pub fn load_models() -> ModelsConfig {
     let defaults = default_models();
-    let Ok(mut cfg) = serde_json::from_str::<ModelsConfig>(&read("models.json")) else { return defaults };
+    let Ok(cfg) = serde_json::from_str::<ModelsConfig>(&read("models.json")) else { return defaults };
+    fill_models(cfg, defaults)
+}
+
+fn fill_models(mut cfg: ModelsConfig, defaults: ModelsConfig) -> ModelsConfig {
     for (k, v) in defaults.providers {
         cfg.providers.entry(k).or_insert(v);
     }
     for (k, v) in defaults.models {
-        cfg.models.entry(k).or_insert(v);
+        // An older file has no word on thinking, and Haiku then thinks for
+        // seconds before every answer. Write "extra": {} to keep it that way.
+        if let Some(mine) = cfg.models.get_mut(&k) {
+            if mine.extra.is_none() && mine.id == v.id {
+                mine.extra = v.extra;
+            }
+            continue;
+        }
+        cfg.models.insert(k, v);
     }
     for (k, v) in defaults.max_tokens {
         cfg.max_tokens.entry(k).or_insert(v);
@@ -721,5 +734,37 @@ mod cache_ttl_tests {
     fn too_little_history_uses_the_default() {
         assert!(!long_cache_pays_for(&[]));
         assert!(!long_cache_pays_for(&[0, 2 * HOUR, 4 * HOUR]));
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn everyday_models_are_cheap_and_do_not_think_first() {
+        let cfg = default_models();
+        let r = Routing::default();
+        for k in [&r.quick, &r.question, &r.deeper, &r.expert, &r.utility, &r.visualize, &r.chat] {
+            let m = &cfg.models[k];
+            assert!(m.input + m.output < 2.0, "{k} is too expensive for a default");
+        }
+        assert_eq!(cfg.models["haiku"].extra.as_ref().unwrap()["thinking"]["type"], "disabled");
+        assert_eq!(cfg.models["or-haiku"].extra.as_ref().unwrap()["reasoning"]["enabled"], false);
+        assert_eq!(cfg.models["or-haiku-think"].same_as.as_deref(), Some("haiku-think"));
+    }
+
+    #[test]
+    fn an_older_models_file_gets_the_thinking_setting_but_keeps_your_edits() {
+        let mut old = default_models();
+        old.models.get_mut("or-haiku").unwrap().extra = None;
+        old.models.get_mut("haiku").unwrap().extra = Some(serde_json::json!({}));
+        old.models.get_mut("or-nano").unwrap().input = 9.0;
+        old.models.remove("or-luna");
+        let cfg = fill_models(old, default_models());
+        assert_eq!(cfg.models["or-haiku"].extra.as_ref().unwrap()["reasoning"]["enabled"], false);
+        assert_eq!(cfg.models["haiku"].extra, Some(serde_json::json!({})));
+        assert_eq!(cfg.models["or-nano"].input, 9.0);
+        assert!(cfg.models.contains_key("or-luna"));
     }
 }

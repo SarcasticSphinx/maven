@@ -131,6 +131,8 @@ pub(crate) async fn run_case(settings: &store::Settings, cfg: &store::ModelsConf
         "expert" => settings.routing.expert.clone(),
         _ => settings.routing.quick.clone(),
     };
+    // MAVEN_MODEL=or-luna tries another model from models.json without touching your settings.
+    let wanted = std::env::var("MAVEN_MODEL").ok().filter(|m| !m.trim().is_empty()).unwrap_or(wanted);
     let found = cfg
         .models
         .get(&wanted)
