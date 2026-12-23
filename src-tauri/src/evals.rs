@@ -21,6 +21,7 @@
 //!                             instead of the live one in ~/Maven/prompts
 //!   MAVEN_EVAL_RESUME=1       keep lessons already finished in <out>/cases/ (no spend), rescored
 //!                             with this run's rule (tie-breaker verdicts dropped if it has none)
+//!   MAVEN_MODEL=or-luna       teach with this models.json model instead of the routed one
 //!   plus the live test's MAVEN_REASONING and MAVEN_UPSTREAM (one host).
 
 use crate::harness::{self, Act, Gate};
