@@ -100,6 +100,33 @@ pub fn sentences(text: &str) -> Vec<String> {
     out
 }
 
+/// The pieces one step is voiced in, and whether each ends a sentence (only
+/// then is a beat of silence added after it).
+///
+/// Nothing can play before the whole first piece has been made, so an answer's
+/// opening line also breaks at its first comma or colon: "In a heap," is on the
+/// air while the rest of the sentence is still being made. The opening must
+/// last long enough to cover that: the voice is made about five times faster
+/// than it plays on a Mac, so the piece after it may be three times as long.
+fn pieces(text: &str, opening: bool) -> Vec<(String, bool)> {
+    const MIN: usize = 18;
+    let mut parts: Vec<(String, bool)> = sentences(text).into_iter().map(|s| (s, true)).collect();
+    let Some(first) = parts.first().map(|p| p.0.clone()).filter(|f| opening && f.len() >= 2 * MIN) else { return parts };
+    let mut chars = first.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let end = i + c.len_utf8();
+        let (head, rest) = (first[..end].trim(), first[end..].trim());
+        let spaced = chars.peek().is_some_and(|(_, n)| n.is_whitespace());
+        if spaced && matches!(c, ',' | ':' | ';' | '.' | '!' | '?' | '—') && head.len() >= MIN && !rest.is_empty() && rest.len() <= 3 * head.len() {
+            let whole = matches!(c, '.' | '!' | '?');
+            parts[0] = (rest.to_string(), true);
+            parts.insert(0, (head.to_string(), whole));
+            break;
+        }
+    }
+    parts
+}
+
 /// Kokoro voice name for a settings value, or None when the built-in voice should speak.
 pub fn resolve(voice: &str) -> Option<String> {
     if !available() {
@@ -196,8 +223,8 @@ impl Proc {
         }
     }
 
-    async fn synth(&mut self, id: u64, job: &Job, first: bool, out: &PathBuf) -> Result<()> {
-        let req = json!({"id": id, "text": job.text, "voice": job.voice, "speed": job.speed, "tone": job.tone, "first": first, "out": out});
+    async fn synth(&mut self, id: u64, job: &Job, first: bool, end: bool, out: &PathBuf) -> Result<()> {
+        let req = json!({"id": id, "text": job.text, "voice": job.voice, "speed": job.speed, "tone": job.tone, "first": first, "end": end, "out": out});
         self.stdin.write_all(format!("{req}\n").as_bytes()).await?;
         self.stdin.flush().await?;
         let reply = tokio::time::timeout(Duration::from_secs(30), async {
@@ -247,16 +274,17 @@ async fn worker(native: Arc<Native>, mut rx: mpsc::UnboundedReceiver<Job>) {
         if job.text.trim().is_empty() {
             continue; // warm-up only
         }
-        let parts = sentences(&job.text);
+        // The first line of an answer ("<lesson>:0") is the one they are waiting for.
+        let parts = pieces(&job.text, job.uid.ends_with(":0"));
         let last = parts.len().saturating_sub(1);
-        for (i, text) in parts.iter().enumerate() {
+        for (i, (text, end)) in parts.iter().enumerate() {
             if job.gen != GEN.load(Ordering::SeqCst) {
                 break;
             }
             n += 1;
             let out = tmp.join(format!("part-{}.wav", n % 64));
             let piece = Job { gen: job.gen, uid: job.uid.clone(), text: text.clone(), voice: job.voice.clone(), speed: job.speed, tone: job.tone.clone() };
-            match proc.as_mut().unwrap().synth(n, &piece, i == 0, &out).await {
+            match proc.as_mut().unwrap().synth(n, &piece, i == 0, *end, &out).await {
                 Ok(()) => {
                     if job.gen == GEN.load(Ordering::SeqCst) {
                         let msg = json!({"uid": job.uid, "path": out, "first": i == 0, "last": i == last});
@@ -271,7 +299,7 @@ async fn worker(native: Arc<Native>, mut rx: mpsc::UnboundedReceiver<Job>) {
                             fallback(&native, &job).await;
                         } else {
                             // Finish the step with the built-in voice; close it out on the board.
-                            let rest = Job { text: parts[i..].join(" "), uid: "fallback".into(), ..piece };
+                            let rest = Job { text: parts[i..].iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(" "), uid: "fallback".into(), ..piece };
                             fallback(&native, &rest).await;
                             let _ = native.call("playAudio", json!({"uid": job.uid, "path": "", "first": false, "last": true}), 3000).await;
                         }
@@ -285,7 +313,7 @@ async fn worker(native: Arc<Native>, mut rx: mpsc::UnboundedReceiver<Job>) {
 
 #[cfg(test)]
 mod tests {
-    use super::sentences;
+    use super::{pieces, sentences};
 
     #[test]
     fn splits_into_playable_sentences() {
@@ -295,5 +323,24 @@ mod tests {
         assert_eq!(sentences("Short one.").len(), 1);
         assert_eq!(sentences("").len(), 0);
         assert_eq!(sentences("e.g. this version 1.5 stays whole because it is one sentence without a real break").len(), 1);
+    }
+
+    #[test]
+    fn the_opening_line_starts_on_its_first_phrase() {
+        let p = |t: &str| pieces(t, true).into_iter().map(|(s, end)| format!("{s}{}", if end { "|" } else { "~" })).collect::<Vec<_>>();
+        assert_eq!(p("Here, a heap is a tree in an array, so the smallest item is always on top."), ["Here, a heap is a tree in an array,~", "so the smallest item is always on top.|"]);
+        // a short sentence at the start is a whole one, with its beat after it
+        assert_eq!(p("It doesn't, actually. Only the length of the string matters."), ["It doesn't, actually.|", "Only the length of the string matters.|"]);
+        // too short an opening would run out before the rest is ready
+        let long = "In a sorted list, binary search looks at the middle item and throws away whichever half cannot hold the value you want";
+        assert_eq!(p(long), [format!("{long}|")]);
+        // a number's comma is not a pause, and nothing is lost
+        assert_eq!(p("There are about 1,000,000 of them in there").len(), 1);
+        // only the opening line is broken up; the later sentences stay whole
+        let t = "Think of it as a queue, one with a boss. The most urgent job, not the oldest one, is always served first.";
+        assert_eq!(p(t).len(), 3);
+        assert_eq!(pieces(t, false).len(), 2);
+        assert_eq!(pieces(t, true).iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" "), t);
+        assert!(pieces("", true).is_empty());
     }
 }

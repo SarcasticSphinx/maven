@@ -28,7 +28,7 @@ First launch opens **Settings → Setup**:
 |---|---|
 | Circle anything | **Control + Option**, then draw around it (a glowing dot follows the pointer; Esc or right-click cancels). Maven captures that region, reads it, and sends the picture with the lesson |
 | Explain selection | Select text → **⌥Space** (change in Settings → General) |
-| Talk to Maven | **Hold** ⌥Space (or Control + Option) and talk for as long as you like; let go to send. A quick tap listens hands-free instead (a 2 s pause ends it). With the board in front, the hotkey asks a follow-up by voice |
+| Talk to Maven | **Hold** ⌥Space (or Control + Option) and talk for as long as you like; let go to send. A quick tap listens hands-free instead (a pause of about a second ends it; mid-sentence it waits longer). With the board in front, the hotkey asks a follow-up by voice |
 | When Maven isn't sure | It asks first ("Did you mean SSR or SSRF?") with options: tap one, press 1–4, say it, or type it |
 | Pause / resume | **Space** (board focused) or ❚❚; the drawing waits while paused |
 | Replay last step | **←** or ↺ |
@@ -53,6 +53,7 @@ First launch opens **Settings → Setup**:
 | `models.json` | **The single config file for model names + prices** |
 | `prompts/` | `core.txt`, `block_a.txt`, `block_b.txt`, editable without rebuilding |
 | `usage.jsonl` | time, model, tokens, cost, latency. **No text.** Rolling 90 days |
+| `turns.jsonl` | how long each answer kept you waiting, stage by stage, from your last word to the first sound. **No text.** |
 | `notes/` | Kept lessons (point Settings → Notes folder at an Obsidian vault if you like) |
 | `extension/` | The Chrome extension, unpacked by the app |
 
@@ -125,8 +126,9 @@ pnpm dev  # then /iso-preview.html (?mode=demo&s=request, ?mode=catalog&yaw=90, 
 ./node_modules/.bin/esbuild src/dev/board.test.ts --bundle --platform=node --format=esm --outfile=/tmp/board-test.mjs && node /tmp/board-test.mjs 5000
 # /scene-preview.html?l=flat (2D board), ?l=edge (hostile items), ?l=guard (a busy scene: name tags vs wire labels), ?clarify=1 (the ask-first card)
 # Three real lessons through the real prompt, routing and harness (a misheard term, a plain fact,
-# a "how it works"), no windows; spends ~$0.003 of your budget and logs it as "selftest":
+# a "how it works"), no windows; spends up to ~$0.20 of your budget (less while the teaching prompt is cached) and logs it as "selftest":
 /Applications/Maven.app/Contents/MacOS/maven --live-test /tmp/maven-live-test.json
+MAVEN_ASK="teach me periodic motion" /Applications/Maven.app/Contents/MacOS/maven --live-test /tmp/ask.json  # one question of your own
 cd src-tauri && cargo test --lib
 ```
 

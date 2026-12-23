@@ -10,7 +10,8 @@
 # ones excited, calm ones calm, with a beat of silence that fits the mood.
 #
 # MAVEN starts this once and keeps it warm. One JSON request per line on stdin:
-#   {"id": 1, "text": "...", "voice": "af_heart", "speed": 1.0, "tone": "curious", "first": true, "out": "/path.wav"}
+#   {"id": 1, "text": "...", "voice": "af_heart", "speed": 1.0, "tone": "curious", "first": true, "end": true, "out": "/path.wav"}
+# ("first": the line starts here; "end": this piece ends a sentence, so its beat of silence follows)
 # and one JSON reply per line on stdout: {"id": 1, "ok": true, "dur": 2.4}
 # Install Voxi once with:  python maven_tts.py --install-voxi
 # (MLX on a Mac; elsewhere it is exported to ONNX for the CPU: --install-voxi-onnx)
@@ -171,14 +172,14 @@ def load_mlx():
             mx.save_safetensors(path, {"voice": v / sum(mix.values())})
         return path
 
-    def synth(text, voice, speed, tone=None, first=True):
+    def synth(text, voice, speed, tone=None, first=True, end=True):
         if voice == "voxi":
             if voxi["model"] is None:
                 raise RuntimeError("Voxi is not installed")
             _, before, after = tone_of(tone)
             parts = [np.array(r.audio).reshape(-1) for r in voxi["model"].generate(text=text, voice=pack(tone), speed=min(2.0, speed * VOXI_PACE), lang_code="b")]
             gap = lambda s: np.zeros(int(SR * s), dtype=np.float32)
-            return np.concatenate([gap(before if first else 0)] + parts + [gap(after)]), SR
+            return np.concatenate([gap(before if first else 0)] + parts + [gap(after if end else 0)]), SR
         lang = "b" if voice.startswith("b") else "a"
         parts = [np.array(r.audio).reshape(-1) for r in model.generate(text=text, voice=voice, speed=speed, lang_code=lang)]
         return (np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)), SR
@@ -220,14 +221,14 @@ def load_onnx():
             voxi["packs"][key] = (v / sum(mix.values())).astype(np.float32)
         return voxi["packs"][key]
 
-    def synth(text, voice, speed, tone=None, first=True):
+    def synth(text, voice, speed, tone=None, first=True, end=True):
         if voice == "voxi":
             if voxi["model"] is None:
                 raise RuntimeError("Voxi is not installed")
             _, before, after = tone_of(tone)
             samples, sr = voxi["model"].create(text, voice=pack(tone), speed=min(2.0, speed * VOXI_PACE), lang="en-gb")
             gap = lambda s: np.zeros(int(sr * s), dtype=np.float32)
-            return np.concatenate([gap(before if first else 0), samples, gap(after)]), sr
+            return np.concatenate([gap(before if first else 0), samples, gap(after if end else 0)]), sr
         lang = "en-gb" if voice.startswith("b") else "en-us"
         return kokoro().create(text, voice=voice, speed=speed, lang=lang)
 
@@ -400,10 +401,10 @@ def main():
             voice = req.get("voice") or DEFAULT
             speed = max(0.5, min(2.0, float(req.get("speed", 1.0))))
             text = speakable(req["text"])
-            tone, first = req.get("tone"), req.get("first", True)
+            tone, first, end = req.get("tone"), req.get("first", True), req.get("end", True)
             t = time.time()
             try:
-                samples, sr = synth(text, voice, speed, tone, first)
+                samples, sr = synth(text, voice, speed, tone, first, end)
             except Exception:
                 if voice == DEFAULT:
                     raise

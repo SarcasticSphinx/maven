@@ -15,8 +15,10 @@ mod native;
 mod platform;
 mod notes;
 mod pictures;
+mod screenread;
 mod store;
 mod tts;
+mod turns;
 
 use lesson::{LessonArgs, ReadingCtx};
 use native::Native;
@@ -44,7 +46,8 @@ pub struct AppState {
     /// A question asked in the middle of a lesson, answered while that lesson waits.
     aside_task: parking_lot::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     capturing: AtomicBool,
-    pub ocr_ready: AtomicBool,
+    /// How the reading of the window they are looking at stands.
+    pub screen: screenread::ScreenRead,
     annot_gen: AtomicU64,
     pub lessons_today: AtomicU32,
     pub session_terms: parking_lot::Mutex<Vec<String>>,
@@ -364,26 +367,16 @@ async fn on_hotkey(app: AppHandle) {
                "capture_ms": t0.elapsed().as_millis()}),
     );
 
-    state.ocr_ready.store(false, Ordering::SeqCst);
+    state.screen.reset();
     let _ = native.call("clearOcr", json!({}), 300).await;
-    let ctx = lesson::build_context(&state, &cap).await;
-    voicewords::push(&state, &format!("{} {} {} {}", ctx.title, ctx.before, ctx.selection, ctx.after));
-    let ctx = Arc::new(ctx);
-    *state.session.lock() = Some(ctx.clone());
-
-    // Pre-read the screen for annotations when the context didn't already OCR it.
+    // Read the screen (for the marks, and for the text around the selection
+    // when nothing else has it) beside the rest, while they are still talking.
     // Browser pages too: marks are drawn with the pen on the screen layer, and
     // the extension only takes the ones OCR can't place.
-    if state.settings.read().annotations && ctx.source != "ocr" && ctx.pid > 0 {
-        let n = native.clone();
-        let pid = ctx.pid;
-        let app2 = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if n.call("ocr", json!({"pid": pid}), 6000).await.is_ok() {
-                app2.state::<AppState>().ocr_ready.store(true, Ordering::SeqCst);
-            }
-        });
-    }
+    read_screen(&app, cap["app"]["pid"].as_i64().unwrap_or(0));
+    let ctx = lesson::build_context(&state, &cap).await;
+    voicewords::push(&state, &format!("{} {} {} {}", ctx.title, ctx.before, ctx.selection, ctx.after));
+    *state.session.lock() = Some(Arc::new(ctx));
 
     tauri::async_runtime::spawn(listen_then_start(app.clone(), LessonArgs { mode: "quick".into(), ..Default::default() }));
 }
@@ -539,7 +532,115 @@ fn start_assist(app: AppHandle, front: Value) {
     ASSIST_DRAWING.store(false, Ordering::SeqCst);
     ASSIST_CIRCLED.store(false, Ordering::SeqCst);
     ASSIST_HEARD.store(false, Ordering::SeqCst);
+    // Read what they are looking at while they talk, so it is ready when they
+    // stop. Not when cutting into a lesson: its marks belong to the page it read.
+    let pid = front["pid"].as_i64().unwrap_or(0);
+    if !CUT_IN.load(Ordering::SeqCst) && pid > 0 {
+        app.state::<AppState>().screen.reset();
+        *AHEAD.lock() = Some(Ahead { gen, front: front.clone(), task: None });
+        let app2 = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = app2.state::<AppState>().native().call("clearOcr", json!({}), 300).await;
+            read_ahead(&app2);
+        });
+    }
     tauri::async_runtime::spawn(assist_task(app, gen, front));
+}
+
+// ---------------------------------------------------------------- reading while they talk
+
+/// The app a spoken question is about, read before the question is finished.
+struct Ahead {
+    /// The listening round it belongs to.
+    gen: u64,
+    front: Value,
+    task: Option<(Instant, tauri::async_runtime::JoinHandle<lesson::ReadingCtx>)>,
+}
+static AHEAD: parking_lot::Mutex<Option<Ahead>> = parking_lot::Mutex::new(None);
+/// Counts what has been heard, to notice a pause.
+static HEARD_N: AtomicU64 = AtomicU64::new(0);
+/// They stopped for this long: most likely done, so read the screen as it is now.
+const PAUSE_READ_MS: u64 = 400;
+/// Something read longer ago than this is read again: they may have scrolled.
+const AHEAD_FRESH: Duration = Duration::from_secs(8);
+
+/// Read the app they are in, beside the listening. Called when the key is
+/// pressed, and again whenever they pause or let go of the key, so the answer
+/// starts from what is on screen when they finish, not when they began.
+fn read_ahead(app: &AppHandle) {
+    let mut slot = AHEAD.lock();
+    let Some(ahead) = slot.as_mut() else { return };
+    // Over, or they are circling something: that is read on its own.
+    if ASSIST_GEN.load(Ordering::SeqCst) != ahead.gen
+        || !ASSIST_ACTIVE.load(Ordering::SeqCst)
+        || ASSIST_DRAWING.load(Ordering::SeqCst)
+        || ASSIST_CIRCLED.load(Ordering::SeqCst)
+        || app.state::<AppState>().capturing.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    // The last read is still going: it is recent enough.
+    if ahead.task.as_ref().is_some_and(|(_, t)| !t.inner().is_finished()) {
+        return;
+    }
+    let (app2, front) = (app.clone(), ahead.front.clone());
+    ahead.task = Some((Instant::now(), tauri::async_runtime::spawn(async move { read_app(&app2, &front).await })));
+}
+
+/// What was read while they talked, if it is about this app and still current.
+async fn take_ahead(front: &Value) -> Option<lesson::ReadingCtx> {
+    let ahead = AHEAD.lock().take()?;
+    let (at, task) = ahead.task?;
+    if ahead.front["pid"] != front["pid"] || at.elapsed() > AHEAD_FRESH {
+        return None;
+    }
+    task.await.ok()
+}
+
+/// Words arrived for a listening round: if none follow for a moment, read the screen.
+fn read_at_pause(app: &AppHandle) {
+    let n = HEARD_N.fetch_add(1, Ordering::SeqCst) + 1;
+    if AHEAD.lock().is_none() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(PAUSE_READ_MS)).await;
+        if HEARD_N.load(Ordering::SeqCst) == n {
+            read_ahead(&app);
+        }
+    });
+}
+
+/// Read an app's window (Apple Vision, local) in the background, for the marks
+/// and for what the lesson knows of the screen.
+fn read_screen(app: &AppHandle, pid: i64) {
+    let state = app.state::<AppState>();
+    if !state.settings.read().annotations || pid <= 0 {
+        return;
+    }
+    let id = state.screen.begin(pid);
+    let (native, app2) = (state.native(), app.clone());
+    tauri::async_runtime::spawn(async move {
+        let r = native.call("ocr", json!({"pid": pid}), 6000).await;
+        let r = r.map(|v| v["text"].as_str().unwrap_or("").to_string()).map_err(|e| e.to_string());
+        if let Err(e) = &r {
+            eprintln!("[maven] couldn't read the screen: {e}");
+        }
+        app2.state::<AppState>().screen.end(id, r);
+    });
+}
+
+/// Maven can't see the screen, and why, in words for the learner: only when
+/// there is something they can do about it.
+pub(crate) async fn blind_note(state: &AppState) -> Option<String> {
+    if state.screen.state() != screenread::Read::Failed {
+        return None;
+    }
+    let perms = state.native().call("permissions", json!({"prompt": false}), 500).await.ok()?;
+    (perms["screenRecording"] == false).then(|| {
+        "Maven can't see your screen. Allow Screen Recording for Maven in Settings > Setup, then quit and reopen Maven.".to_string()
+    })
 }
 
 /// Listen for the learner, then act on what happened: a circle (teach it,
@@ -548,8 +649,8 @@ fn start_assist(app: AppHandle, front: Value) {
 async fn assist_task(app: AppHandle, gen: u64, front: Value) {
     let state = app.state::<AppState>();
     // Held: as long as the key is down. A tap: 5 s to start talking (then Maven
-    // asks what you'd like to know and listens again), and a 2.2 s pause ends the question.
-    let first = assist_listen(&app, &format!("assist-{gen}"), (5.0, 2.2)).await;
+    // asks what you'd like to know and listens again), and a short pause ends the question.
+    let first = assist_listen(&app, &format!("assist-{gen}"), (5.0, PAUSE_S)).await;
     let quiet_start = matches!(&first, Ok((t, r)) if r == "quiet" && t.trim().is_empty());
     let listening = if quiet_start
         && ASSIST_GEN.load(Ordering::SeqCst) == gen
@@ -562,7 +663,7 @@ async fn assist_task(app: AppHandle, gen: u64, front: Value) {
         if ASSIST_GEN.load(Ordering::SeqCst) != gen {
             return;
         }
-        assist_listen(&app, &format!("assist-{gen}b"), (8.0, 2.2)).await
+        assist_listen(&app, &format!("assist-{gen}b"), (8.0, PAUSE_S)).await
     } else {
         first
     };
@@ -760,6 +861,7 @@ async fn hide_lasso(app: &AppHandle) {
 /// app you were in is read as context, and its window is OCR'd so the answer
 /// can point at things on your screen when that helps.
 async fn ask_flow(app: &AppHandle, said: String, front: Value) {
+    *ASKED_FROM.lock() = front.clone();
     // Small talk skips the screen reading and the teaching prompt: a small fast
     // model answers, and hands it back here (read_context, then a lesson) if
     // it needs teaching after all.
@@ -782,13 +884,58 @@ async fn ask_flow(app: &AppHandle, said: String, front: Value) {
     start_lesson_inner(app, LessonArgs { mode: mode.into(), focus: Some(said), ..Default::default() });
 }
 
+/// The app the last spoken question was asked from.
+static ASKED_FROM: parking_lot::Mutex<Value> = parking_lot::Mutex::new(Value::Null);
+
+/// The app a question on the board is asked from: the one in front, or, when
+/// that is Maven itself, the one they were in. Nothing for apps Maven must not read.
+pub(crate) async fn asking_app(app: &AppHandle) -> Value {
+    let state = app.state::<AppState>();
+    let mut front = state.native().call("frontmost", json!({}), 500).await.unwrap_or_default();
+    let pid = front["pid"].as_i64().unwrap_or(0);
+    if pid <= 0 || pid == std::process::id() as i64 {
+        front = ASKED_FROM.lock().clone();
+    }
+    if !front.is_object() || denied(&state, &front) {
+        front = json!({});
+    }
+    front
+}
+
+/// A question asked when there is no lesson it could belong to (the exchange so
+/// far was small talk): answered like a first one.
+#[tauri::command]
+async fn ask_anew(app: AppHandle, question: String) {
+    let front = asking_app(&app).await;
+    ask_flow(&app, question, front).await;
+}
+
 /// Read the app they were in for a spoken question: its text becomes the
 /// lesson's session, and its window is OCR'd in the background so the answer
 /// can point at things on screen. Returns the selected text.
 pub(crate) async fn read_context(app: &AppHandle, front: &Value) -> String {
     let state = app.state::<AppState>();
+    let ctx = match take_ahead(front).await {
+        Some(ctx) => ctx, // read while they were talking
+        None => {
+            state.screen.reset();
+            let _ = state.native().call("clearOcr", json!({}), 300).await;
+            read_app(app, front).await
+        }
+    };
+    voicewords::push(&state, &format!("{} {} {} {}", ctx.title, ctx.before, ctx.selection, ctx.after));
+    let selection = ctx.selection.clone();
+    *state.session.lock() = Some(Arc::new(ctx));
+    selection
+}
+
+/// One read of the app they are in: its text and selection, and (in the
+/// background) what its window shows.
+async fn read_app(app: &AppHandle, front: &Value) -> lesson::ReadingCtx {
+    let state = app.state::<AppState>();
     let native = state.native();
     let pid = front["pid"].as_i64().unwrap_or(0);
+    read_screen(app, pid);
     let mut cap = if pid > 0 {
         native.call("capture", json!({"clipboard": false, "pid": pid}), 2000).await.unwrap_or_default()
     } else {
@@ -798,22 +945,7 @@ pub(crate) async fn read_context(app: &AppHandle, front: &Value) -> String {
         cap = json!({});
     }
     cap["app"] = front.clone();
-    state.ocr_ready.store(false, Ordering::SeqCst);
-    let _ = native.call("clearOcr", json!({}), 300).await;
-    let ctx = lesson::build_context(&state, &cap).await;
-    voicewords::push(&state, &format!("{} {} {} {}", ctx.title, ctx.before, ctx.selection, ctx.after));
-    let selection = ctx.selection.clone();
-    *state.session.lock() = Some(Arc::new(ctx));
-    if state.settings.read().annotations && pid > 0 {
-        let n = native.clone();
-        let app2 = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if n.call("ocr", json!({"pid": pid}), 6000).await.is_ok() {
-                app2.state::<AppState>().ocr_ready.store(true, Ordering::SeqCst);
-            }
-        });
-    }
-    selection
+    lesson::build_context(&state, &cap).await
 }
 
 #[derive(serde::Deserialize)]
@@ -927,7 +1059,9 @@ async fn lasso_done(app: AppHandle, rect: Area, points: Vec<[f64; 2]>) -> Result
         ctx.image = Some((snap["mime"].as_str().unwrap_or("image/jpeg").to_string(), img.to_string()));
     }
     *state.session.lock() = Some(Arc::new(ctx));
-    state.ocr_ready.store(true, Ordering::SeqCst);
+    // The circled part has been read (the helper reads the window around it on its own).
+    let read = state.screen.begin(front["pid"].as_i64().unwrap_or(0));
+    state.screen.end(read, Ok(snap["text"].as_str().unwrap_or("").to_string()));
     if assisting && ASSIST_GEN.load(Ordering::SeqCst) == gen {
         // Still listening: if they haven't said anything 2.5 s after circling,
         // stop waiting and explain the whole circle.
@@ -985,7 +1119,11 @@ static LISTEN_TEXT: parking_lot::Mutex<String> = parking_lot::Mutex::new(String:
 /// Rust's listening session is running in the helper (it can be switched or stopped).
 static LISTEN_LIVE: AtomicBool = AtomicBool::new(false);
 /// After a tap, how the current session goes on hands-free: (seconds to start talking, pause that ends it).
-static LISTEN_FREE: parking_lot::Mutex<(f64, f64)> = parking_lot::Mutex::new((3.0, 2.0));
+static LISTEN_FREE: parking_lot::Mutex<(f64, f64)> = parking_lot::Mutex::new((3.0, PAUSE_S));
+/// A pause this long ends what they are saying (hands-free). The helper waits
+/// longer by itself when the words so far sound unfinished ("what is the…").
+/// Keep in step with PAUSE_S in src/lib/dictation.ts.
+const PAUSE_S: f64 = 1.2;
 /// Let go sooner than this with nothing said: a tap, so keep listening hands-free.
 const TAP_MS: u64 = 450;
 
@@ -1026,6 +1164,8 @@ fn apply_release(app: &AppHandle, sid: String, held_ms: u64) {
             let _ = n.call("listenUpdate", json!({"sid": sid, "hold": false, "quiet": quiet, "pause": pause}), 500).await;
             let _ = app.emit_to("board", "board:listen", json!({"state": "mode", "hold": false}));
         } else {
+            // They are done: what is on screen now is what they asked about.
+            read_ahead(&app);
             // A moment more for the last word, then recognise what was said.
             tokio::time::sleep(Duration::from_millis(250)).await;
             if *LISTEN_SID.lock() == sid {
@@ -1075,8 +1215,8 @@ async fn listen_then_start(app: AppHandle, mut args: LessonArgs) {
     let sid = format!("sel-{gen}");
     *LISTEN_SID.lock() = sid.clone();
     *LISTEN_TX.lock() = Some(tx);
-    // A tap: 3 s to start saying which part, and a 2 s pause ends it.
-    if let Err(e) = listen_session(&app, &sid, (3.0, 2.0)).await {
+    // A tap: 3 s to start saying which part, and a short pause ends it.
+    if let Err(e) = listen_session(&app, &sid, (3.0, PAUSE_S)).await {
         LISTEN_TX.lock().take();
         let _ = app.emit_to("board", "board:listen", json!({"state": "unavailable", "error": e}));
         if LISTEN_GEN.load(Ordering::SeqCst) == gen {
@@ -1147,6 +1287,7 @@ fn start_lesson_inner(app: &AppHandle, args: LessonArgs) -> String {
         cancel_running(&state);
     }
     let id = format!("{}{}", if aside { "A" } else { "L" }, chrono::Utc::now().timestamp_millis());
+    turns::start(&id);
     let h = tauri::async_runtime::spawn(lesson::run_lesson(app.clone(), id.clone(), args));
     *if aside { &state.aside_task } else { &state.lesson_task }.lock() = Some(h);
     id
@@ -1351,12 +1492,7 @@ async fn annotate(app: AppHandle, actions: Vec<Value>) -> Result<Value, String> 
     let gen = state.annot_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
     // Wait briefly for the background screen read if it is still running.
-    for _ in 0..30 {
-        if state.ocr_ready.load(Ordering::SeqCst) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    state.screen.settled(Duration::from_secs(3)).await;
     // Two anchors a mark: what it marks, and where its arrow points (or null).
     let mut anchors = vec![];
     for a in &actions {
@@ -2127,7 +2263,7 @@ pub fn run() {
             lesson_task: Default::default(),
             aside_task: Default::default(),
             capturing: AtomicBool::new(false),
-            ocr_ready: AtomicBool::new(false),
+            screen: Default::default(),
             annot_gen: AtomicU64::new(0),
             lessons_today: AtomicU32::new(0),
             session_terms: Default::default(),
@@ -2135,7 +2271,7 @@ pub fn run() {
             lasso: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
-            start_lesson, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheet_label, lesson_live, close_sheets, set_wires, hide_main_board, native_call, annotate,
+            start_lesson, ask_anew, cancel_lesson, close_board, focus_board, reveal_board, open_sheet, grow_sheet, close_sheet, close_sheet_label, lesson_live, close_sheets, set_wires, hide_main_board, native_call, annotate,
             clear_annotations, keep, get_settings, save_settings, get_models, key_status, set_key,
             spend_status, usage_rows, benchmark, read_file, write_file, list_objects, open_path, open_url, find_picture,
             open_settings_cmd, ext_status, interview_draft, save_profile, use_sample_profile,
@@ -2151,6 +2287,7 @@ pub fn run() {
             let h2 = handle.clone();
             let native = tauri::async_runtime::block_on(async move {
                 Native::spawn(move |ev| {
+                    turns::on_native(&ev);
                     if ev["event"] == "lasso_ptr" {
                         match ev["kind"].as_str() {
                             Some("down") => ASSIST_DRAWING.store(true, Ordering::SeqCst),
@@ -2182,6 +2319,7 @@ pub fn run() {
                         let mine = ev["sid"].as_str() == Some(LISTEN_SID.lock().as_str());
                         if mine {
                             *LISTEN_TEXT.lock() = ev["text"].as_str().unwrap_or("").to_string();
+                            read_at_pause(&h2);
                         }
                         if mine && ev["text"].as_str().is_some_and(|t| !is_filler(t)) {
                             ASSIST_HEARD.store(true, Ordering::SeqCst);

@@ -294,11 +294,12 @@ fn replay_lesson(c: &EvalCase, dir: &str) -> Value {
 fn parse(mode: &str, raw: &str) -> Parsed {
     let mut scanner = ObjectScanner::default();
     let mut gate = Gate::new(mode);
-    let mut plan = None;
+    // The setup line's few words, then the full plan written after the opening.
+    let mut plan: Option<String> = None;
     let mut steps = vec![];
     for obj in scanner.push(raw) {
-        if plan.is_none() {
-            plan = obj.get("plan").and_then(Value::as_str).map(String::from);
+        if let Some(p) = obj.get("plan").and_then(Value::as_str) {
+            plan = Some(plan.map_or_else(|| p.to_string(), |first| format!("{first}. {p}")));
         }
         for act in gate.feed(obj, lesson::lesson_steps) {
             steps.push(match act {

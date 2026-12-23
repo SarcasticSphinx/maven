@@ -5,6 +5,8 @@
 //   2. the visual check (scripts/visual-check.mjs): every sample lesson drawn
 //      in headless Chromium and looked over for cut-off, overlapping or
 //      missing parts.
+//   3. the conversation check (scripts/talk-check.mjs): whole exchanges through
+//      the real board; every question must get an answer or a visible error.
 //   pnpm test --no-visual    only the Node tests
 //   pnpm test --full         the Node tests' full fuzz counts (slow: minutes)
 // Exits 1 if anything fails.
@@ -38,5 +40,8 @@ if (!args.includes("--no-visual")) {
   console.log("\nvisual check:");
   const r = spawnSync(process.execPath, [join(root, "scripts/visual-check.mjs")], { stdio: "inherit" });
   if (r.status !== 0) failed++;
+  console.log("\nconversation check:");
+  const t = spawnSync(process.execPath, [join(root, "scripts/talk-check.mjs")], { stdio: "inherit" });
+  if (t.status !== 0) failed++;
 }
 process.exit(failed ? 1 : 0);

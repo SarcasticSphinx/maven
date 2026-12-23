@@ -420,6 +420,13 @@ pub struct UsageRow {
     pub upstream: Option<String>,
 }
 
+/// One answer's waits (see turns.rs), next to usage.jsonl. Only times, no words.
+pub fn log_turn(row: &crate::turns::Row) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path("turns.jsonl")) {
+        let _ = writeln!(f, "{}", serde_json::to_string(row).unwrap_or_default());
+    }
+}
+
 pub fn log_usage(row: &UsageRow) {
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path("usage.jsonl")) {
         let _ = writeln!(f, "{}", serde_json::to_string(row).unwrap_or_default());
@@ -479,7 +486,24 @@ pub fn long_cache_pays() -> bool {
         .filter(|t| now.signed_duration_since(*t).num_days() < 14)
         .map(|t| t.timestamp())
         .collect();
-    long_cache_pays_for(&times)
+    long_cache_now(&times, now.timestamp())
+}
+
+/// Whether the call made now should use the 12-hour cache, after lessons at
+/// these times. Once one has been written it is used until it runs out: the
+/// lesson that wrote it is itself a new entry in the history and could tip the
+/// sum the other way, so the next question used to store everything again and
+/// leave the 12-hour copy, already paid for, unread.
+fn long_cache_now(times: &[i64], now: i64) -> bool {
+    const LIFE: i64 = 12 * 3600;
+    let mut written: Option<i64> = None;
+    for (i, &t) in times.iter().enumerate() {
+        // What was decided for the lesson at `t`, from the lessons before it.
+        if written.is_none_or(|w| t - w >= LIFE) && long_cache_pays_for(&times[..i]) {
+            written = Some(t);
+        }
+    }
+    written.is_some_and(|w| now - w < LIFE) || long_cache_pays_for(times)
 }
 
 /// For lessons at these times (unix seconds, oldest first).
@@ -530,22 +554,21 @@ pub fn month_spend() -> f64 {
 /// Rolling 90 days.
 fn prune_usage() {
     let cutoff = Utc::now() - chrono::Duration::days(90);
-    let kept: Vec<String> = read("usage.jsonl")
-        .lines()
-        .filter(|l| {
-            serde_json::from_str::<UsageRow>(l)
-                .ok()
-                .and_then(|r| chrono::DateTime::parse_from_rfc3339(&r.ts).ok())
-                .map(|t| t > cutoff)
-                .unwrap_or(false)
-        })
-        .map(String::from)
-        .collect();
-    let mut body = kept.join("\n");
-    if !body.is_empty() {
-        body.push('\n');
+    for file in ["usage.jsonl", "turns.jsonl"] {
+        let kept: Vec<String> = read(file)
+            .lines()
+            .filter(|l| {
+                serde_json::from_str::<Value>(l)
+                    .ok()
+                    .and_then(|r| chrono::DateTime::parse_from_rfc3339(r["ts"].as_str()?).ok())
+                    .is_some_and(|t| t > cutoff)
+            })
+            .map(String::from)
+            .collect();
+        if !kept.is_empty() {
+            let _ = fs::write(path(file), kept.join("\n") + "\n");
+        }
     }
-    let _ = fs::write(path("usage.jsonl"), body);
 }
 
 // ---------------------------------------------------------------- knowledge memory
@@ -655,7 +678,7 @@ pub fn set_key(provider: &str, key: &str) -> Result<()> {
 
 #[cfg(test)]
 mod cache_ttl_tests {
-    use super::long_cache_pays_for;
+    use super::{long_cache_now, long_cache_pays_for};
 
     const MIN: i64 = 60;
     const HOUR: i64 = 3600;
@@ -673,6 +696,25 @@ mod cache_ttl_tests {
         // Every day: morning, after lunch and evening sessions.
         let times: Vec<i64> = (0..5).flat_map(|d| [0, 10 * MIN, 4 * HOUR, 4 * HOUR + 5 * MIN, 9 * HOUR].map(|o| d * DAY + o)).collect();
         assert!(long_cache_pays_for(&times));
+    }
+
+    #[test]
+    fn a_12_hour_cache_is_used_once_it_has_been_paid_for() {
+        // Five separate sittings in two days: 12 hours pays, by the narrowest margin.
+        let mut times: Vec<i64> = vec![0, HOUR, 2 * HOUR, DAY, DAY + HOUR];
+        let ask = 2 * DAY;
+        assert!(long_cache_now(&times, ask));
+        // That lesson wrote the cache. Seconds later the bare sum says no...
+        times.push(ask);
+        assert!(!long_cache_pays_for(&times));
+        // ...but the copy is there, and is read for as long as it lives.
+        assert!(long_cache_now(&times, ask + 8));
+        assert!(long_cache_now(&times, ask + 11 * HOUR));
+        assert!(!long_cache_now(&times, ask + 13 * HOUR));
+        // Someone it never paid for never gets one.
+        let daily: Vec<i64> = (0..5).flat_map(|d| (0..4).map(move |i| d * DAY + i * 5 * MIN)).collect();
+        assert!(!long_cache_now(&daily, 5 * DAY));
+        assert!(!long_cache_now(&[], 0));
     }
 
     #[test]

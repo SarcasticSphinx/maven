@@ -3,6 +3,7 @@
 use crate::harness::{self, Act, Gate};
 use crate::llm::{self, part, Msg, ObjectScanner, Req};
 use crate::store::{self, ModelDef};
+use crate::turns::{self, Stage};
 use crate::AppState;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -190,16 +191,19 @@ pub async fn build_context(state: &AppState, cap: &Value) -> ReadingCtx {
 
     // 4) Anything else: OCR the active window (Apple Vision, local).
     if ctx.source == "none" && ctx.pid > 0 {
-        if let Ok(v) = native.call("ocr", json!({"pid": ctx.pid}), 6000).await {
-            let text = v["text"].as_str().unwrap_or("").to_string();
-            if !text.is_empty() {
-                ctx.source = "ocr".into();
-                let (b, a) = split_around(&text, &ctx.selection).unwrap_or((text.clone(), String::new()));
-                ctx.before = b;
-                ctx.after = a;
-                document = text;
-                state.ocr_ready.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
+        // Usually being read already (see read_screen): never read it twice.
+        if !state.screen.covers(ctx.pid) {
+            let id = state.screen.begin(ctx.pid);
+            let r = native.call("ocr", json!({"pid": ctx.pid}), 6000).await;
+            state.screen.end(id, r.map(|v| v["text"].as_str().unwrap_or("").to_string()).map_err(|e| e.to_string()));
+        }
+        let text = state.screen.text(Duration::from_millis(6000)).await;
+        if !text.is_empty() {
+            ctx.source = "ocr".into();
+            let (b, a) = split_around(&text, &ctx.selection).unwrap_or((text.clone(), String::new()));
+            ctx.before = b;
+            ctx.after = a;
+            document = text;
         }
     }
 
@@ -501,7 +505,19 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
     }
     // A question asked in the middle of a lesson: answered beside it, the lesson waits.
     let aside = args.aside;
-    let Some(session) = state.session.lock().clone() else {
+    let mut session = state.session.lock().clone();
+    if session.is_none() && args.mode == "question" {
+        // There is nothing it could be about (small talk so far, or the lesson
+        // was closed): it is a first question, so read the app they are in.
+        if let Some(q) = args.question.take().filter(|q| !q.trim().is_empty()) {
+            args.mode = "ask".into();
+            args.focus = Some(q);
+            let front = crate::asking_app(&app).await;
+            crate::read_context(&app, &front).await;
+            session = state.session.lock().clone();
+        }
+    }
+    let Some(session) = session else {
         let _ = app.emit("lesson:done", json!({"id": id, "aside": aside, "error": "Select some text and press the hotkey first."}));
         return;
     };
@@ -529,26 +545,20 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
     let max_tokens = max_tokens_for(&cfg, &mode);
 
     // What is visible on screen right now (OCR), so screen marks quote only
-    // words that are really there. Wait briefly for the screen read.
+    // words that are really there. A read under way gets a moment to finish; one
+    // that failed, or never started, is not waited for.
     let mut screen = String::new();
     if let Some(native) = state.native.get().cloned() {
-        let mut ready = false;
-        for _ in 0..15 {
-            ready = state.ocr_ready.load(std::sync::atomic::Ordering::SeqCst);
-            if ready {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        // Once the screen read has finished, an empty screen is just empty:
-        // asking again only added up to 1.2 s before every answer.
-        for _ in 0..if ready { 1 } else { 4 } {
-            screen = native.call("screenText", json!({"limit": 4000}), 800).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-            if !screen.trim().is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        let waited = Instant::now();
+        let read = state.screen.settled(Duration::from_millis(1500)).await;
+        screen = native.call("screenText", json!({"limit": 4000}), 800).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+        turns::about(&id, |r| {
+            r.mode = mode.clone();
+            r.model = route.key_name.clone();
+            r.screen = read.as_str().into();
+            r.screen_wait_ms = waited.elapsed().as_millis() as u64;
+            r.screen_error = state.screen.why().chars().take(200).collect();
+        });
     }
     // When the screen shows pictures (a diagram, a chart, a photo), the model
     // sees them too, with the line numbers beside the text and each picture
@@ -623,9 +633,13 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
     if !aside {
         crate::clear_annotations_inner(&app).await;
     }
+    let note = match route.note.clone() {
+        Some(n) => Some(n),
+        None => crate::blind_note(&state).await,
+    };
     let _ = app.emit(
         "lesson:start",
-        json!({"id": id, "aside": aside, "mode": mode, "selection": selection, "focus": args.focus, "model": route.model.label, "note": route.note,
+        json!({"id": id, "aside": aside, "mode": mode, "selection": selection, "focus": args.focus, "model": route.model.label, "note": note,
                "source": session.source, "title": session.title, "location": session.location}),
     );
 
@@ -643,7 +657,11 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
     let (mut led, mut lead_pending) = (false, false);
     // Everything before this (the screen read) is waiting the model never sees.
     let sent_ms = started.elapsed().as_millis() as u64;
+    turns::mark(&id, Stage::Sent);
     let result = llm::stream_until(&cfg, &route.model, &route.api_key, &req, |t| {
+        if raw.is_empty() {
+            turns::mark(&id2, Stage::Text);
+        }
         raw.push_str(t);
         for obj in scanner.push(t) {
             // The plan line says whether a question cut in mid-lesson is about that lesson.
@@ -680,6 +698,7 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
                     Act::Step(s) => s,
                     Act::Ask(c) => harness::ask_step(&c),
                 };
+                turns::mark(&id2, Stage::Step);
                 let _ = app2.emit("lesson:step", json!({"id": id2, "aside": aside, "index": index, "step": step}));
                 index += 1;
             }
@@ -703,6 +722,7 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
                 for act in gate.feed(first, lesson_steps) {
                     if let Act::Step(step) = act {
                         ttft.get_or_insert(started.elapsed().as_millis());
+                        turns::mark(&id2, Stage::Step);
                         let _ = app2.emit("lesson:step", json!({"id": id2, "aside": aside, "index": index, "step": step}));
                         index += 1;
                         lead_pending = true;
@@ -732,6 +752,7 @@ pub async fn run_lesson(app: AppHandle, id: String, mut args: LessonArgs) {
     if index == 0 && result.is_ok() {
         for say in prose_steps(&raw) {
             ttft.get_or_insert(started.elapsed().as_millis());
+            turns::mark(&id, Stage::Step);
             let _ = app.emit("lesson:step", json!({"id": id, "aside": aside, "index": index, "step": {"say": say}}));
             index += 1;
         }
@@ -878,11 +899,21 @@ async fn run_chat(app: &AppHandle, id: &str, said: &str, aside: bool, started: I
     let label = route.model.label.clone();
     let speak = |s: String, index: &mut usize, ttft: &mut Option<u128>| {
         ttft.get_or_insert(started.elapsed().as_millis());
+        turns::mark(id, Stage::Step);
         let _ = app.emit("lesson:step", json!({"id": id, "aside": aside, "index": *index, "step": {"say": s, "tone": "friendly"}}));
         *index += 1;
     };
     let sent_ms = started.elapsed().as_millis() as u64;
+    turns::about(id, |r| {
+        r.mode = "chat".into();
+        r.model = route.key_name.clone();
+        r.screen = "none".into(); // small talk never waits for the screen
+    });
+    turns::mark(id, Stage::Sent);
     let result = llm::stream_until(&cfg, &route.model, &route.api_key, &req, |t| {
+        if raw.is_empty() {
+            turns::mark(id, Stage::Text);
+        }
         raw.push_str(t);
         if decided.is_none() {
             decided = handed_off(&raw);
@@ -1280,5 +1311,37 @@ mod examples_tests {
         assert!(k.starts_with("## Example: \"mine\"") && k.contains("M1"));
         assert!(!k.contains("old A") && !k.contains("A1") && !k.contains("B1"));
         assert_eq!(kept_examples(built, ""), "");
+    }
+
+    /// The learner waits in silence until the first sentence is written: every
+    /// example must show the order the prompt asks for (a few words of setup,
+    /// a short opening with no drawing, and only then the full plan).
+    #[test]
+    fn the_examples_speak_before_they_plan() {
+        use super::*;
+        let mut taught = 0;
+        for sec in include_str!("../defaults/examples.md").split("\n## Example").skip(1) {
+            let name = sec.lines().next().unwrap_or("");
+            let lines = ObjectScanner::default().push(sec);
+            let mut gate = Gate::new("ask");
+            if lines[0].get("ask").is_some() {
+                continue;
+            }
+            assert!(gate.feed(lines[0].clone(), lesson_steps).is_empty(), "{name}");
+            assert!(lines[0]["plan"].as_str().unwrap().split_whitespace().count() <= 8, "{name}: the setup line is a few words");
+            assert!(lines[0]["title"].is_string() && gate.planned.is_some(), "{name}");
+            let words = lines[1]["say"].as_str().unwrap().split_whitespace().count();
+            assert!((8..=16).contains(&words) && lines[1].get("board").is_none(), "{name}: a short opening ({words} words)");
+            assert_eq!(gate.feed(lines[1].clone(), lesson_steps).len(), 1, "{name}");
+            // the full plan is private: nothing of it is shown, and the drawing level stays
+            let level = gate.planned;
+            if lines[2].get("plan").is_some() {
+                assert!(gate.feed(lines[2].clone(), lesson_steps).is_empty(), "{name}");
+                assert_eq!(gate.planned, level, "{name}");
+            }
+            assert!(lines[3..].iter().all(|l| l.get("plan").is_none()), "{name}");
+            taught += 1;
+        }
+        assert!(taught >= 8);
     }
 }
