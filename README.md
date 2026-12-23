@@ -126,7 +126,7 @@ pnpm dev  # then /iso-preview.html (?mode=demo&s=request, ?mode=catalog&yaw=90, 
 ./node_modules/.bin/esbuild src/dev/board.test.ts --bundle --platform=node --format=esm --outfile=/tmp/board-test.mjs && node /tmp/board-test.mjs 5000
 # /scene-preview.html?l=flat (2D board), ?l=edge (hostile items), ?l=guard (a busy scene: name tags vs wire labels), ?clarify=1 (the ask-first card)
 # Three real lessons through the real prompt, routing and harness (a misheard term, a plain fact,
-# a "how it works"), no windows; spends ~$0.003 of your budget and logs it as "selftest":
+# a "how it works"), no windows; spends up to ~$0.20 of your budget (less while the teaching prompt is cached) and logs it as "selftest":
 /Applications/Maven.app/Contents/MacOS/maven --live-test /tmp/maven-live-test.json
 cd src-tauri && cargo test --lib
 ```
