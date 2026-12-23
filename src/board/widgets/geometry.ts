@@ -61,7 +61,8 @@ export function pointsOf(spec: GeoSpec): Map<string, [number, number]> {
   return out;
 }
 
-export function layoutGeometry(spec: GeoSpec): GeoLayout {
+/** `moments`: every state it passes through while it plays; the view then holds them all and stands still. */
+export function layoutGeometry(spec: GeoSpec, moments?: GeoSpec[]): GeoLayout {
   const pts = pointsOf(spec);
   const shapes = (Array.isArray(spec.shapes) ? spec.shapes : []).filter((s) => s && typeof s === "object").slice(0, 40);
   const errors: string[] = [];
@@ -81,6 +82,22 @@ export function layoutGeometry(spec: GeoSpec): GeoLayout {
     const t = get(s.through);
     return t ? Math.hypot(t[0] - c[0], t[1] - c[1]) : null;
   };
+  for (const m of moments ?? []) {
+    const q = pointsOf(m);
+    for (const [x, y] of q.values()) {
+      xs.push(x);
+      ys.push(y);
+    }
+    for (const s of shapes) {
+      const c = typeof s.circle === "string" ? q.get(s.circle) : undefined;
+      const t = typeof s.through === "string" ? q.get(s.through) : undefined;
+      const r = typeof s.r === "number" ? s.r : c && t ? Math.hypot(t[0] - c[0], t[1] - c[1]) : 0;
+      if (c && r > 0) {
+        xs.push(c[0] - r, c[0] + r);
+        ys.push(c[1] - r, c[1] + r);
+      }
+    }
+  }
   for (const s of shapes) {
     const c = get(s.circle);
     const r = radius(s);
@@ -132,6 +149,7 @@ export function layoutGeometry(spec: GeoSpec): GeoLayout {
       nx = -nx;
       ny = -ny;
     }
+    if (moments) return { x: mxp + nx * (12 + text.length * 3.7), y: myp + ny * 14 + 4, text, anchor: "middle" };
     return { x: mxp + nx * 14, y: myp + ny * 14 + 4, text, anchor: Math.abs(nx) > 0.5 ? (nx > 0 ? "start" : "end") : "middle" };
   };
   /** Extend the line through a and b to the edges of the view. */
@@ -267,11 +285,12 @@ export function layoutGeometry(spec: GeoSpec): GeoLayout {
     const dx = x - cx;
     const dy = y - cy;
     const len = Math.hypot(dx, dy) || 1;
-    const lx = x + (dx / len) * 13;
+    // while it moves, a name circles its point smoothly instead of switching sides
+    const lx = x + (dx / len) * (moments ? 9 + name.length * 3.7 : 13);
     const ly = y + (dy / len) * 13 + 4;
-    parts.push({ key: `p:${name}`, dot: [x, y], color: "ink", label: { x: lx, y: ly, text: name, anchor: dx > 4 ? "start" : dx < -4 ? "end" : "middle" }, cls: "geo-point" });
+    parts.push({ key: `p:${name}`, dot: [x, y], color: "ink", label: { x: lx, y: ly, text: name, anchor: moments ? "middle" : dx > 4 ? "start" : dx < -4 ? "end" : "middle" }, cls: "geo-point" });
   }
-  spreadLabels(parts);
+  spreadLabels(parts, !!moments);
   return { W, H, parts, errors };
 }
 
@@ -284,8 +303,10 @@ function labelBox(l: NonNullable<GeoPart["label"]>, tick: boolean) {
 
 /** Labels that would be drawn over one another (a short side's name between
  *  its two corner letters, a tick number under a point) are moved to the
- *  nearest free spot. Point names stay where they are; the others move. */
-function spreadLabels(parts: GeoPart[]) {
+ *  nearest free spot. Point names stay where they are; the others move. In a
+ *  moving picture nothing hops aside: a name another one passes over is left
+ *  out for that moment. */
+function spreadLabels(parts: GeoPart[], moving = false) {
   type B = ReturnType<typeof labelBox>;
   const hits = (a: B, b: B) => a.x0 < b.x1 + 1 && b.x0 < a.x1 + 1 && a.y0 < b.y1 + 1 && b.y0 < a.y1 + 1;
   const placed: B[] = [];
@@ -295,6 +316,10 @@ function spreadLabels(parts: GeoPart[]) {
     const l = p.label!;
     const tick = p.cls === "geo-tick";
     let best = labelBox(l, tick);
+    if (moving && placed.some((b) => hits(best, b))) {
+      p.label = undefined;
+      continue;
+    }
     if (p.cls !== "geo-point" && placed.some((b) => hits(best, b))) {
       const tries: [number, number][] = [];
       for (const r of [1, 2, 3]) for (const [dx, dy] of [[0, 14], [0, -14], [16, 0], [-16, 0], [12, 12], [-12, 12], [12, -12], [-12, -12]]) tries.push([dx * r, dy * r]);

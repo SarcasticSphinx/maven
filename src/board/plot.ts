@@ -16,7 +16,9 @@ const MAX_DEPTH = 60;
 
 export type PlotAxis = { label?: string; unit?: string; from?: number; to?: number; log?: boolean; var?: string };
 export type PlotSeries = { name?: string; expr?: string; points?: [number, number][]; color?: string; dashed?: boolean; style?: string };
-export type PlotMark = { x?: number; y?: number; label?: string; color?: string };
+/** A dot that rides on a curve ("on": its name) at x (a number or a formula; the played value when left out). */
+export type PlotFollow = { on?: string; x?: number | string; label?: string; color?: string };
+export type PlotMark = { x?: number | string; y?: number | string; label?: string; color?: string };
 export type GraphSpec = {
   text?: string;
   axes?: { x?: PlotAxis; y?: PlotAxis };
@@ -25,7 +27,10 @@ export type GraphSpec = {
   points?: [number, number][];
   params?: Record<string, number>;
   marks?: PlotMark[];
+  follow?: PlotFollow[] | PlotFollow;
   color?: string;
+  /** Set by the board while it plays (motion.ts): the name being played and its value now. */
+  live?: { name: string; v: number };
 };
 
 // ---------------------------------------------------------------- formulas
@@ -69,6 +74,8 @@ const FUNCS = new Map<string, Fn>([
   ["max", { min: 2, max: 8, f: Math.max }],
   ["pow", { min: 2, max: 2, f: Math.pow }],
   ["atan2", { min: 2, max: 2, f: Math.atan2 }],
+  // 0 before a, 1 after b, easing smoothly in between: something that moves only for a while
+  ["ramp", { min: 3, max: 3, f: (x, a, b) => ((k) => k * k * (3 - 2 * k))(Math.max(0, Math.min(1, b === a ? (x >= a ? 1 : 0) : (x - a) / (b - a)))) }],
   ["mod", { min: 2, max: 2, f: (a, b) => ((a % b) + b) % b }],
 ]);
 const CONSTS = new Map<string, number>([
@@ -238,6 +245,15 @@ function freeNames(n: Node, out = new Set<string>()): Set<string> {
   else if (n.k === "bin") (freeNames(n.a, out), freeNames(n.b, out));
   else if (n.k === "call") n.args.forEach((a) => freeNames(a, out));
   return out;
+}
+
+/** The names a formula needs numbers for; none when it can't be read. */
+export function namesIn(src: unknown): Set<string> {
+  try {
+    return freeNames(new Parser(tokenize(String(src))).parse());
+  } catch {
+    return new Set();
+  }
 }
 
 const own = (o: Record<string, number> | undefined, k: string) => !!o && Object.prototype.hasOwnProperty.call(o, k);
@@ -446,6 +462,9 @@ export type PlotModel = {
   zeroY: number | null;
   series: SeriesDraw[];
   marks: MarkDraw[];
+  /** Dots riding on the curves; `foot` is the x axis below them. */
+  follow: { x: number; y: number; foot: number; color: string; text: string }[];
+  yRange: [number, number];
   errors: string[];
 };
 
@@ -492,6 +511,29 @@ export function buildPlot(spec: GraphSpec, W = PLOT_W, H = PLOT_H): PlotModel {
     const n = num(v);
     if (finite(n)) params[k] = n;
   }
+  const live = spec.live;
+  if (live && own(params, live.name)) params[live.name] = live.v;
+  /**
+   * The params one curve is computed with. The played value joins them when the
+   * curve needs it besides its own variable ("sin(x - t)"); in "cos(t)" over a
+   * time axis, t is the axis, and only the dot moves.
+   */
+  const paramsFor = (expr: string): Record<string, number> => {
+    if (!live || own(params, live.name) || xs.var === live.name) return params;
+    const free = [...namesIn(expr)].filter((n) => !own(params, n));
+    return free.includes(live.name) && (free.length > 1 || xs.var) ? { ...params, [live.name]: live.v } : params;
+  };
+  /** A number, or a formula of the params and the played value. */
+  const value = (v: unknown): number => {
+    const n = num(v);
+    if (finite(n)) return n;
+    if (typeof v !== "string") return NaN;
+    try {
+      return compileVars(v, [], live ? { ...params, [live.name]: live.v } : params)();
+    } catch {
+      return NaN;
+    }
+  };
   const legacy = !Array.isArray(spec.series) || spec.series.length === 0;
   const input: PlotSeries[] = legacy ? (spec.points ? [{ points: spec.points, color: spec.color }] : []) : spec.series!.slice(0, MAX_SERIES);
   if (!legacy && spec.series!.length > MAX_SERIES) errors.push(`only the first ${MAX_SERIES} curves are drawn`);
@@ -517,7 +559,7 @@ export function buildPlot(spec: GraphSpec, W = PLOT_W, H = PLOT_H): PlotModel {
     let pts = pointsOf[k];
     if (s.expr) {
       try {
-        const f = compile(String(s.expr), params, xs.var);
+        const f = compile(String(s.expr), paramsFor(String(s.expr)), xs.var);
         pts = [];
         const n = style === "line" ? SAMPLES : 60;
         for (let i = 0; i < n; i++) {
@@ -600,7 +642,7 @@ export function buildPlot(spec: GraphSpec, W = PLOT_W, H = PLOT_H): PlotModel {
         if (!finite(y) || (yLog && y <= 0)) return null;
         const py = sy(y);
         if (py < box.y0 - span || py > box.y1 + span) return null; // far off the plot: break the line
-        return [r1(sx(x)), r1(Math.max(box.y0 - 2, Math.min(box.y1 + 2, py)))];
+        return [r1(sx(x)), r1(py)];
       });
       let run: [number, number][] = [];
       const flush = () => {
@@ -609,12 +651,27 @@ export function buildPlot(spec: GraphSpec, W = PLOT_W, H = PLOT_H): PlotModel {
         if (run.length) last = run[run.length - 1];
         run = [];
       };
+      // a curve that leaves the plot stops at its edge, it doesn't run along it
+      const [top, low] = [box.y0 - 2, box.y1 + 2];
+      const edge = (a: [number, number], b: [number, number]): [number, number] => {
+        const y = b[1] < top || a[1] < top ? top : low;
+        return [r1(a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1])), r1(y)];
+      };
+      const within = (p: [number, number]) => p[1] >= top && p[1] <= low;
+      let prev: [number, number] | null = null;
       for (const p of q) {
-        if (p) run.push(p);
-        else flush();
+        if (p && within(p)) {
+          if (prev && !within(prev)) run.push(edge(prev, p));
+          run.push(p);
+        } else {
+          if (p && prev && within(prev)) run.push(edge(prev, p));
+          else if (p && prev && (prev[1] < top) !== (p[1] < top)) run.push(edge(prev, [prev[0] + ((p[0] - prev[0]) * (top - prev[1])) / (p[1] - prev[1]), top]), edge(p, [prev[0] + ((p[0] - prev[0]) * (low - prev[1])) / (p[1] - prev[1]), low]));
+          flush();
+        }
+        prev = p;
       }
       flush();
-      if (!s.expr && inX.length <= 60) for (const p of q) if (p) dots.push(p);
+      if (!s.expr && inX.length <= 60) for (const p of q) if (p && within(p)) dots.push(p);
     } else {
       const base = sy(Math.max(yLo, Math.min(yHi, yLog ? yLo : 0)));
       for (const [x, y] of inX) {
@@ -647,8 +704,8 @@ export function buildPlot(spec: GraphSpec, W = PLOT_W, H = PLOT_H): PlotModel {
   for (const m of Array.isArray(spec.marks) ? spec.marks.slice(0, 6) : []) {
     const color = typeof m.color === "string" && m.color ? m.color : "gray";
     const text = (m.label ?? "").toString().trim();
-    const mx = num(m.x);
-    const my = num(m.y);
+    const mx = value(m.x);
+    const my = value(m.y);
     if (finite(mx) && mx >= xLo && mx <= xHi && (!xLog || mx > 0)) {
       const px = r1(sx(mx));
       const right = px > (box.x0 + box.x1) / 2;
@@ -681,7 +738,32 @@ export function buildPlot(spec: GraphSpec, W = PLOT_W, H = PLOT_H): PlotModel {
     placed.push(labelBox(l));
   }
 
-  return { W, H, box, xTicks, yTicks, xTitle: title(xs), yTitle: title(ys), zeroY, series, marks, errors };
+  // The dots that ride on the curves.
+  const follow: PlotModel["follow"] = [];
+  const asked = Array.isArray(spec.follow) ? spec.follow : spec.follow ? [spec.follow] : [];
+  for (const f of asked.slice(0, 4)) {
+    if (!f || typeof f !== "object") continue;
+    const at = curves.findIndex((c) => c.style === "line" && (c.s.name ?? "").trim() === String(f.on ?? "").trim());
+    const k = at >= 0 ? at : f.on ? -1 : curves.findIndex((c) => c.style === "line");
+    const x = f.x === undefined ? live?.v ?? NaN : value(f.x);
+    if (k < 0 || !finite(x) || x < xLo || x > xHi || (xLog && x <= 0)) continue;
+    const { s, pts } = curves[k];
+    let y = NaN;
+    if (s.expr) {
+      try {
+        y = compile(String(s.expr), paramsFor(String(s.expr)), xs.var)(x);
+      } catch {
+        /* the curve itself already said so */
+      }
+    } else {
+      const i = pts.findIndex((p, j) => j + 1 < pts.length && (p[0] - x) * (pts[j + 1][0] - x) <= 0 && p[0] !== pts[j + 1][0]);
+      if (i >= 0) y = pts[i][1] + ((pts[i + 1][1] - pts[i][1]) * (x - pts[i][0])) / (pts[i + 1][0] - pts[i][0]);
+    }
+    if (!finite(y) || y < yLo || y > yHi || (yLog && y <= 0)) continue;
+    follow.push({ x: sx(x), y: sy(y), foot: box.y1, color: typeof f.color === "string" && f.color ? f.color : series[k].color, text: (f.label ?? "").toString().trim() });
+  }
+
+  return { follow, yRange: [yLo, yHi], W, H, box, xTicks, yTicks, xTitle: title(xs), yTitle: title(ys), zeroY, series, marks, errors };
 }
 
 /** Width of one letter of a curve or mark name, about (11px semibold). */

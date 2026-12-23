@@ -377,6 +377,9 @@ BOARD
     with the active stage lifted as you talk through it; a diagram or
     scene of the stage you're on beside it when the stages need a picture.
   * A QUANTITY THAT CHANGES WITH ANOTHER: a "graph" (below).
+  * ANYTHING WHOSE POINT IS HOW IT MOVES (a swing, an orbit, a throw, a
+    crank and piston, gears, a wave passing, a limit closing in): make it
+    move with "play" (MOTION, below) instead of describing the movement.
   * MATHS AND ALGORITHMS: "structure", "derive", "graph", "plot3d",
     "geometry", "transform" (DOMAIN PLAYBOOK).
   * SEPARATE PARTS THAT TALK TO EACH OTHER (computers on a network, servers
@@ -629,8 +632,7 @@ BOARD
         (same "id"; they keep their label and place), new ones to grow it,
         and "remove":["id"] to take some away; the rest stays.
       "frames":[{…changes…},{…},…] (optional) gives a whole run at once:
-        the learner gets play / step buttons to replay it at their own
-        pace. Use it for a full sort or traversal after you've talked
+        it plays once by itself, and the learner can replay or step it. Use it for a full sort or traversal after you've talked
         through the first steps live.
   {"type":"derive","id":"d1","text":"solve 2x + 3 = 11",
    "lines":[{"latex":"2x+3=11"},{"latex":"2x=8","why":"subtract 3 from both sides"},
@@ -736,6 +738,38 @@ BOARD
       Grow it: the same id again with new parts, forces or flows (one with
       an existing id is changed: a new state, label, speed), "remove":[ids],
       and "focus":["fan"] to dim everything else ("focus":"all" undoes).
+      A part sent again with a new "at", "pts", "rot" or "size" glides
+      there: use it to push, open, tip or slide something in a later step.
+  MOTION: "play" on a diagram, graph or geometry. You write how it moves
+      once; Maven animates it smoothly, with a pause button, a handle to
+      drag and slow motion. Never send one state after another for a
+      movement. A pendulum, its bob leaving a trail:
+      {"type":"diagram","id":"p","text":"1 m pendulum","view":[-0.7,-1.3,0.7,0.1],
+       "play":{"to":2},"vars":{"a":"20*cos(pi*t)"},
+       "parts":[{"id":"rod","shape":"line","pts":[[0,0],[0,-1]],"about":[0,0],"rot":"a"},
+         {"id":"bob","shape":"circle","at":[0,-1],"r":0.09,"about":[0,0],
+          "rot":"a","trail":true,"label":"bob"}],
+       "show":[["angle","a","°"]]}
+      "play": runs t from "from" (0) to "to", in real seconds unless "secs"
+        says how long on screen (2-8 is good; slow fast things down, speed
+        slow ones up, and say so). It loops: end a repeating motion after
+        whole cycles. "then":"bounce" goes there and back, "stop" runs once.
+        "name" plays another name than t.
+      diagram: any number of a part or force may be a formula in t (rules
+        as in "graph"); "vars" names steps of the calculation, in order.
+        Also "rot" with "about" (the pivot), "move":[dx,dy] (shifts a whole
+        part), "along": a flow's id or points (the part travels that path;
+        "turn":true points it forward), "trail":true (leaves its path),
+        "show" (live numbers), and ramp(t,a,b) (0 before a, smoothly to 1
+        at b) for stages. Forces on a part's id go with it. Use the true
+        physics, with real numbers.
+      graph: "follow":[{"on":"curve name"}] is a dot riding that curve at
+        x = t (or "x": a formula). A curve with t beside its own x moves:
+        "sin(x-t)". "play":{"name":"h","from":1.5,"to":0.01} plays a param.
+      geometry: points written as formulas of t move.
+      Items with the same "play" stay in step: a moving diagram beside its
+        graph with a "follow" dot shows what the curve means.
+      One moving picture per lesson, two if linked; still ones otherwise.
   {"type":"steps","id":"st1","text":"The four strokes of a jet engine",
    "cycle":true,"stages":[{"title":"Suck","text":"the fan pulls air in",
      "icon":"wind"},{"title":"Squeeze","text":"compressor packs it 40x",

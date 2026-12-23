@@ -445,6 +445,18 @@ select.speed:hover { background: rgba(31,30,29,.06); }
 @keyframes dg-grow { from { opacity: 0; transform: scale(.2); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .w-diagram .dg-dots, .w-diagram .dg-spin, .w-diagram .dg-pulse, .w-diagram .dg-bob, .w-diagram .dg-shake { animation: none; } }
 
+.w-diagram .dg-fill, .w-diagram .dg-draw { transition: fill .35s ease, stroke .35s ease; }
+.w-diagram .dg-trail { stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1 6; opacity: .75; }
+
+/* anything that plays: the movement's own handle and buttons */
+.w-play { gap: 8px; min-width: 240px; }
+.w-play input { flex: 1; min-width: 0; accent-color: #c96442; cursor: pointer; }
+.w-play button.on { background: #fbe4a6; }
+.w-play + .w-sliders { margin-top: 4px; }
+.w-reads { align-self: center; margin: 0 0 8px; }
+.w-reads b { font-variant-numeric: tabular-nums; display: inline-block; text-align: right; }
+.node.graph .w-play { margin-top: 6px; }
+
 /* steps: a process or cycle, stage by stage */
 .w-steps .st-row { display: flex; align-items: stretch; }
 .w-steps .st-wrap { display: flex; align-items: center; }
